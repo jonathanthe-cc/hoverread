@@ -195,6 +195,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         paceItem.submenu = paceMenu
         menu.addItem(paceItem)
+
+        let tablesItem = NSMenuItem(title: "Tables", action: nil, keyEquivalent: "")
+        let tablesMenu = NSMenu()
+        for t in TableStyle.allCases {
+            let i = item(t.title, #selector(chooseTableStyle(_:)))
+            i.representedObject = t.rawValue
+            i.state = settings.tableStyle == t ? .on : .off
+            tablesMenu.addItem(i)
+        }
+        tablesItem.submenu = tablesMenu
+        menu.addItem(tablesItem)
+
+        let pausesItem = NSMenuItem(title: "Pauses", action: nil, keyEquivalent: "")
+        let pausesMenu = NSMenu()
+        for p in PauseLength.allCases {
+            let i = item(p.title, #selector(choosePauseLength(_:)))
+            i.representedObject = p.rawValue
+            i.state = settings.pauseLength == p ? .on : .off
+            pausesMenu.addItem(i)
+        }
+        pausesItem.submenu = pausesMenu
+        menu.addItem(pausesItem)
+    }
+
+    @objc private func chooseTableStyle(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let t = TableStyle(rawValue: raw) else { return }
+        speech.voices.tableStyle = t
+        bar.model.tableStyle = t
+    }
+
+    @objc private func choosePauseLength(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let p = PauseLength(rawValue: raw) else { return }
+        speech.voices.pauseLength = p
     }
 
     @objc private func chooseVoice(_ sender: NSMenuItem) {

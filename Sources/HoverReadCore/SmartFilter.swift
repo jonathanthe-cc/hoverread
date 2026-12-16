@@ -15,62 +15,16 @@ public enum FilterMode: String, CaseIterable, Sendable {
 /// and heading markers, split table cells → keep only letters and digits (plus pause
 /// punctuation in smart mode) → join lines into sentences.
 public enum SmartFilter {
-    public static func apply(_ input: String, mode: FilterMode = .smart) -> String {
-        if mode == .off { return input.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-        let text = stripMarkup(normalize(input))
-        var sentences: [String] = []
-        var paragraph: [String] = []
-
-        func flushParagraph() {
-            guard !paragraph.isEmpty else { return }
-            let joined = paragraph.joined(separator: " ")
-            paragraph = []
-            let spoken = speakable(joined, mode: mode)
-            if !spoken.isEmpty { sentences.append(finish(spoken, mode: mode)) }
-        }
-
-        for rawLine in text.components(separatedBy: "\n") {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty { flushParagraph(); continue }
-            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") { flushParagraph(); continue }
-            if isRuleLine(trimmed) { flushParagraph(); continue }
-
-            let (line, isBlock) = stripLineMarkers(rawLine)
-            let cells = splitCells(line)
-
-            if cells.count > 1 {
-                // A table row: one sentence, cells separated by pauses.
-                flushParagraph()
-                let spokenCells = cells.map { trimPauses(speakable($0, mode: mode)) }.filter { !$0.isEmpty }
-                guard !spokenCells.isEmpty else { continue }
-                let row = spokenCells.joined(separator: mode == .strict ? " " : ", ")
-                sentences.append(finish(row, mode: mode))
-            } else if isBlock {
-                // Headings and list items stand alone.
-                flushParagraph()
-                paragraph = [line]
-                flushParagraph()
-            } else {
-                // Ordinary text: lines wrap inside a paragraph (common in PDFs).
-                if let last = paragraph.last, last.hasSuffix("-"),
-                   last.dropLast().last?.isLetter == true,
-                   line.trimmingCharacters(in: .whitespaces).first?.isLowercase == true {
-                    // Re-join a word hyphenated across lines: "exam-\nple" → "example".
-                    paragraph[paragraph.count - 1] = String(last.dropLast()) + line.trimmingCharacters(in: .whitespaces)
-                } else {
-                    paragraph.append(line)
-                }
-            }
-        }
-        flushParagraph()
-        return sentences.joined(separator: " ")
+    /// The plan's text joined into one string (used for previews and simple callers).
+    public static func apply(_ input: String, mode: FilterMode = .smart, tableStyle: TableStyle = .withHeaders) -> String {
+        SpeechPlanner.plan(input, options: ReadingOptions(mode: mode, tableStyle: tableStyle))
+            .map(\.text).joined(separator: " ")
     }
 
     // MARK: - Steps
 
     static func normalize(_ s: String) -> String {
-        var out = s.precomposedStringWithCompatibilityMapping // NFKC: ligatures, full-width forms, "…" → "..."
+        var out = s
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
         out = String(String.UnicodeScalarView(out.unicodeScalars.compactMap { scalar -> Unicode.Scalar? in
@@ -79,12 +33,15 @@ public enum SmartFilter {
             case 0x09, 0x0A: return scalar                          // keep tab and newline
             default: break
             }
+            if [0x00B9, 0x00B2, 0x00B3].contains(scalar.value) || (0x2070...0x209F).contains(scalar.value) {
+                return nil                                          // footnote markers: "word¹" → "word"
+            }
             switch scalar.properties.generalCategory {
             case .control, .format: return nil                      // control and zero-width characters
             default: return scalar
             }
         }))
-        return out
+        return out.precomposedStringWithCompatibilityMapping // NFKC: ligatures, full-width forms, "…" → "..."
     }
 
     private static let markupRules: [(NSRegularExpression, String)] = [
@@ -123,18 +80,20 @@ public enum SmartFilter {
     private static let headingMarker = try! NSRegularExpression(pattern: #"^\s{0,3}#{1,6}\s+"#)
     private static let quoteMarker = try! NSRegularExpression(pattern: #"^\s*(?:>\s*)+"#)
 
-    /// Removes list bullets, numbering, heading and quote markers. Returns whether the line is its own block.
-    static func stripLineMarkers(_ line: String) -> (String, Bool) {
+    enum LineMarker { case none, heading, listItem, quote }
+
+    /// Removes list bullets, numbering, heading and quote markers, and says which one it was.
+    static func stripLineMarkers(_ line: String) -> (String, LineMarker) {
         var out = line
-        var isBlock = false
-        for regex in [headingMarker, listMarker, quoteMarker] {
+        var marker = LineMarker.none
+        for (regex, kind) in [(headingMarker, LineMarker.heading), (listMarker, .listItem), (quoteMarker, .quote)] {
             let range = NSRange(out.startIndex..., in: out)
             if regex.firstMatch(in: out, range: range) != nil {
                 out = regex.stringByReplacingMatches(in: out, range: range, withTemplate: "")
-                if regex !== quoteMarker { isBlock = true }
+                if marker == .none || kind != .quote { marker = kind }
             }
         }
-        return (out, isBlock)
+        return (out, marker)
     }
 
     /// Tab-separated (from the selection reader or ⌘C) or pipe/box-drawing tables.
@@ -180,6 +139,10 @@ public enum SmartFilter {
                 out.append(next.isNumber ? String(c) : " ")
             case "&":
                 out.append(" and ")
+            case "(", "[", "{", ")", "]", "}":
+                out.append(", ")                                    // asides are heard as asides
+            case "/":
+                out.append(prev.isNumber && next.isNumber ? "/" : " ")
             case "–", "—":
                 if prev.isNumber && next.isNumber { out.append(" to ") }                 // 1990–2000
                 else if prev == " " || next == " " { out.append(", ") }                // a pause — like this

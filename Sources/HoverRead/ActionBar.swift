@@ -10,10 +10,21 @@ final class ActionBarModel: ObservableObject {
     @Published var showPreview = false
     /// Detected language of the selection, which decides the voice list shown.
     @Published var language = "en"
+    /// How tables are read, mirrored from the voice settings so the preview matches what is spoken.
+    @Published var tableStyle: HoverReadCore.TableStyle = .withHeaders
 
+    /// The reading plan, one spoken part per line, so you can see how it will be phrased.
     var preview: String {
         guard let text = selection?.text else { return "" }
-        return SmartFilter.apply(text, mode: filter)
+        let options = ReadingOptions(mode: filter, tableStyle: tableStyle, pauseScale: 1, language: language)
+        return SpeechPlanner.plan(text, options: options).map { segment in
+            switch segment.kind {
+            case .heading: return "▸ " + segment.text
+            case .listItem: return "• " + segment.text
+            case .tableIntro, .tableRow: return "▦ " + segment.text
+            default: return segment.text
+            }
+        }.joined(separator: "\n")
     }
 }
 
@@ -56,6 +67,7 @@ final class ActionBar {
     func show(_ selection: CapturedSelection) {
         model.selection = selection
         model.showPreview = false
+        model.tableStyle = speech.voices.tableStyle
         model.language = TextChunker.language(of: SmartFilter.apply(String(selection.text.prefix(2000)), mode: .smart))
         fitToContent(anchorAtPointer: true)
         panel.orderFrontRegardless()

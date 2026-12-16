@@ -19,11 +19,12 @@ func check<T: Equatable>(_ name: String, _ got: T, _ expected: T) {
 func filter(_ s: String, _ mode: FilterMode = .smart) -> String { SmartFilter.apply(s, mode: mode) }
 
 // MARK: SmartFilter — tables
-check("markdown table", filter("| Name | Age |\n|------|-----|\n| Ana | 31 |"), "Name, Age. Ana, 31.")
-check("tab-separated rows (from reader / ⌘C)", filter("Name\tAge\tCity\nAna\t31\tLisbon"), "Name, Age, City. Ana, 31, Lisbon.")
-check("box-drawing table", filter("┌─────┬─────┐\n│ a   │ b   │\n├─────┼─────┤\n│ 1   │ 2   │\n└─────┴─────┘"), "a, b. 1, 2.")
+check("markdown table, read with column names", filter("| Name | Age |\n|------|-----|\n| Ana | 31 |"), "Table, 1 row. Columns: Name, Age. Ana: Age 31.")
+check("markdown table, row by row", SmartFilter.apply("| Name | Age |\n|------|-----|\n| Ana | 31 |", tableStyle: .rowByRow), "Name, Age. Ana, 31.")
+check("tab-separated rows (from reader / ⌘C)", filter("Name\tAge\tCity\nAna\t31\tLisbon"), "Table, 1 row. Columns: Name, Age, City. Ana: Age 31, City Lisbon.")
+check("box-drawing table (├─┼─┤ marks the header)", filter("┌─────┬─────┐\n│ a   │ b   │\n├─────┼─────┤\n│ 1   │ 2   │\n└─────┴─────┘"), "Table, 1 row. Columns: a, b. 1: b 2.")
 check("ASCII table", filter("+---+---+\n| x | y |\n+---+---+"), "x, y.")
-check("table without outer pipes", filter("Model | Size | Speed\n--- | --- | ---\nPhonon | 40M | fast"), "Model, Size, Speed. Phonon, 40M, fast.")
+check("table without outer pipes", filter("Model | Size | Speed\n--- | --- | ---\nPhonon | 40M | fast"), "Table, 1 row. Columns: Model, Size, Speed. Phonon: Size 40M, Speed fast.")
 check("empty cells skipped", filter("| a |  | c |"), "a, c.")
 check("separator row only", filter("|---|:---:|"), "")
 
@@ -35,7 +36,7 @@ check("numbered list", filter("1. Install\n2) Run"), "Install. Run.")
 check("heading + paragraph", filter("## Results\nThe model works well."), "Results. The model works well.")
 check("HTML and URLs", filter("Read <b>this</b> at https://example.com/page now."), "Read this at now.")
 check("emoji dropped", filter("Great job 🎉!"), "Great job!")
-check("code fence lines dropped", filter("```\nlet x = 1\n```"), "let x 1.")
+check("code block announced, not read", filter("Before.\n```\nlet x = 1\n```\nAfter."), "Before. Code block skipped. After.")
 check("rule line splits paragraphs", filter("Intro\n---\nNext"), "Intro. Next.")
 check("blockquote", filter("> Quoted wisdom"), "Quoted wisdom.")
 
@@ -66,7 +67,7 @@ check("table with text around", breaks("Intro about Name.\nNameAgeCityAna31Lisbo
       "Intro about Name.\nName\tAge\tCity\nAna\t31\tLisbon\nBo\t27\tOslo\nAfter text")
 check("partial first and last cell", breaks("geCityAna31LisbonBo2"), "ge\tCity\nAna\t31\tLisbon\nBo\t2")
 check("no table", breaks("Just a sentence."), nil)
-check("reader → filter end to end", filter(breaks("NameAgeCityAna31LisbonBo27Oslo")!), "Name, Age, City. Ana, 31, Lisbon. Bo, 27, Oslo.")
+check("reader → filter end to end", filter(breaks("NameAgeCityAna31LisbonBo27Oslo")!), "Table, 2 rows. Columns: Name, Age, City. Ana: Age 31, City Lisbon. Bo: Age 27, City Oslo.")
 
 // MARK: TextChunker
 check("sentence split", TextChunker.sentences("Name, Age. Ana, 31. Done!"), ["Name, Age.", "Ana, 31.", "Done!"])
@@ -93,6 +94,57 @@ let decoded = WAV.decode(wav([0, 16384, -32768]))
 check("WAV sample rate", decoded?.sampleRate, 24000)
 check("WAV samples", decoded?.samples, [0, 0.5, -1])
 check("WAV rejects junk", WAV.decode(Data("hello".utf8)) == nil, true)
+
+// MARK: TextRepair — words that copy out of PDFs and web pages glued together
+check("space after sentence end", TextRepair.fix("the end.Next one"), "the end. Next one")
+check("space after comma", TextRepair.fix("apples,pears"), "apples, pears")
+check("decimal and thousands untouched", TextRepair.fix("3.14 and 1,000 at 10:30"), "3.14 and 1,000 at 10:30")
+check("camelCase glue", TextRepair.fix("wordsJoined together"), "words Joined together")
+check("brand names untouched", TextRepair.fix("iPhone and macOS"), "iPhone and macOS")
+check("letters glued to numbers", TextRepair.fix("see page12 and 12pages"), "see page 12 and 12 pages")
+check("units untouched", TextRepair.fix("40M params, 5km, 3rd, mp3"), "40M params, 5km, 3rd, mp3")
+check("citation markers dropped", TextRepair.fix("it is fast[12] and small [3, 4]."), "it is fast and small.")
+check("shouting calmed", TextRepair.fix("PAGE 1 HEADING"), "Page 1 heading")
+check("acronyms kept", TextRepair.fix("The USA and API"), "The USA and API")
+check("footnote superscripts dropped", filter("Proven fast¹ and small²."), "Proven fast and small.")
+check("asides become pauses", filter("The model (40M parameters) is fast."), "The model, 40M parameters, is fast.")
+check("fractions keep slash", filter("Open 24/7, and/or later"), "Open 24/7, and or later.")
+
+// MARK: SpeechPlanner — structure and pauses
+func plan(_ s: String, _ o: ReadingOptions = ReadingOptions()) -> [SpeechSegment] { SpeechPlanner.plan(s, options: o) }
+func kinds(_ s: String) -> [String] { plan(s).map(\.kind.rawValue) }
+check("heading then paragraph", kinds("## Results\nThe model works well."), ["heading", "paragraph"])
+check("plain short line is a heading", kinds("Introduction\n\nThis paper studies speech."), ["heading", "paragraph"])
+check("capitals line is a heading", plan("PAGE 1 HEADING\n\nText follows here.").first?.text, "Page 1 heading.")
+check("sentence is not a heading", kinds("This is a sentence."), ["paragraph"])
+check("list items", kinds("- one\n- two\nAfter the list."), ["listItem", "listItem", "paragraph"])
+check("list pauses: short between items, longer after the list",
+      plan("- one\n- two\nAfter the list.").map(\.pauseAfter), [0.3, 0.5, 0])
+check("heading pause", plan("## Results\nBody text.").first?.pauseAfter, 0.65)
+check("pause scale", plan("## Results\nBody text.", ReadingOptions(pauseScale: 1.5)).first?.pauseAfter ?? 0, 0.65 * 1.5)
+check("table kinds", kinds("A\tB\nx\ty"), ["tableIntro", "tableRow"])
+check("numeric first row is not a header", filter("1\t2\n3\t4"), "1, 2. 3, 4.")
+check("table skipped", SmartFilter.apply("A\tB\nx\ty", tableStyle: .skip), "Table skipped.")
+check("strict table has no announcements", filter("Name\tAge\nAna\t31", .strict), "Name Age Ana 31")
+check("French table intro", plan("Nom\tÂge\nAna\t31", ReadingOptions(language: "fr")).first?.text, "Tableau, 1 ligne. Colonnes : Nom, Âge.")
+check("empty cells skipped in pairs", filter("Name\tAge\tCity\nAna\t\tLisbon"), "Table, 1 row. Columns: Name, Age, City. Ana: City Lisbon.")
+check("off mode is one segment", plan("| a | b |", ReadingOptions(mode: .off)).map(\.text), ["| a | b |"])
+
+// MARK: Chunk grouping
+check("short sentences merge", TextChunker.groups(["Yes.", "No.", "Maybe."]), ["Yes. No. Maybe."])
+let longS = String(repeating: "word ", count: 30).trimmingCharacters(in: .whitespaces) + "."
+check("first chunk stays small", TextChunker.groups([longS, longS, longS]).first, longS)
+check("later chunks are bigger", TextChunker.groups([longS, longS, longS, longS]).count, 3)
+
+// MARK: AudioShaping
+let padded = PCMAudio(samples: [Float](repeating: 0, count: 2400) + [Float](repeating: 0.5, count: 240) + [Float](repeating: 0, count: 4800), sampleRate: 24000)
+let trimmedAudio = AudioShaping.trimmed(padded)
+check("trim keeps 30 ms before and 60 ms after", trimmedAudio.samples.count, 720 + 240 + 1440)
+check("silent audio untouched", AudioShaping.trimmed(PCMAudio(samples: [0, 0, 0], sampleRate: 24000)).samples.count, 3)
+let fadedAudio = AudioShaping.faded(PCMAudio(samples: [Float](repeating: 1, count: 2000), sampleRate: 24000))
+check("fade starts and ends at zero", [fadedAudio.samples.first!, fadedAudio.samples.last!], [0, 0])
+check("fade leaves the middle", fadedAudio.samples[1000], 1)
+check("silence length", AudioShaping.silence(seconds: 0.5, sampleRate: 24000).samples.count, 12000)
 
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

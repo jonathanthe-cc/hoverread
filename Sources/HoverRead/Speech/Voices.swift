@@ -114,7 +114,38 @@ enum Pace: String, CaseIterable {
     }
 }
 
-/// Voice per language, delivery and pace. Persisted in UserDefaults.
+/// Length of the pauses between headings, paragraphs, list items and table rows.
+enum PauseLength: String, CaseIterable {
+    case short, normal, long
+
+    var title: String {
+        switch self {
+        case .short: return "Short"
+        case .normal: return "Normal"
+        case .long: return "Long"
+        }
+    }
+
+    var scale: Double {
+        switch self {
+        case .short: return 0.6
+        case .normal: return 1
+        case .long: return 1.5
+        }
+    }
+}
+
+extension TableStyle {
+    var title: String {
+        switch self {
+        case .withHeaders: return "With column names: “Ana: Age 31, City Lisbon”"
+        case .rowByRow: return "Row by row: “Ana, 31, Lisbon”"
+        case .skip: return "Skip tables"
+        }
+    }
+}
+
+/// Voice per language, delivery, pace and reading style. Persisted in UserDefaults.
 @MainActor
 final class VoiceSettings: ObservableObject {
     let catalog: [String: [Voice]]
@@ -123,6 +154,8 @@ final class VoiceSettings: ObservableObject {
     @Published private(set) var voiceIDByLanguage: [String: String]
     @Published var delivery: Delivery { didSet { defaults.set(delivery.rawValue, forKey: "delivery") } }
     @Published var pace: Pace { didSet { defaults.set(pace.rawValue, forKey: "pace") } }
+    @Published var tableStyle: TableStyle { didSet { defaults.set(tableStyle.rawValue, forKey: "tableStyle") } }
+    @Published var pauseLength: PauseLength { didSet { defaults.set(pauseLength.rawValue, forKey: "pauseLength") } }
 
     private let defaults = UserDefaults.standard
 
@@ -132,6 +165,12 @@ final class VoiceSettings: ObservableObject {
         voiceIDByLanguage = defaults.dictionary(forKey: "voiceByLanguage") as? [String: String] ?? [:]
         delivery = Delivery(rawValue: defaults.string(forKey: "delivery") ?? "") ?? .natural
         pace = Pace(rawValue: defaults.string(forKey: "pace") ?? "") ?? .normal
+        tableStyle = TableStyle(rawValue: defaults.string(forKey: "tableStyle") ?? "") ?? .withHeaders
+        pauseLength = PauseLength(rawValue: defaults.string(forKey: "pauseLength") ?? "") ?? .normal
+    }
+
+    func readingOptions(mode: FilterMode, language: String) -> ReadingOptions {
+        ReadingOptions(mode: mode, tableStyle: tableStyle, pauseScale: pauseLength.scale, language: language)
     }
 
     /// Built-in first, then the catalog voices for that language.

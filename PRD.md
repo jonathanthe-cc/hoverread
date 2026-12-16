@@ -104,6 +104,10 @@ The target TTS model is [gradium/phonon-40m-multilingual](https://huggingface.co
 | F3.6 | Settings: voice, speed, quantization (q8 default, q4k for lower memory), device (auto/cpu/metal). |
 | F3.6a | **Voices:** 107 catalog voices (gradium/phonon-voices, Apache-2.0) for en/fr/de/es/pt, downloaded once and used offline. One voice per language, chosen automatically from the detected language. Switching: ‹ name › on the action bar steps through voices and re-reads at once; the name opens the full list; menu bar → Voices plays a sample on choice. |
 | F3.6b | **Delivery:** Steady (temperature 0.3, fixed seed: identical every time), Natural (0.5, new seed per sentence; default), Expressive (0.75). **Speed:** `duration_delta` −0.3 / −0.15 / 0 / +0.15 (measured −22% to +10% duration; values above +0.15 add nothing). |
+| F3.6c | **Reading plan.** Text is not spoken as one stream. `SpeechPlanner` splits it into segments: heading, paragraph, list item, table intro, table row, note. Each segment gets its own pause after it: heading 0.65 s, paragraph 0.5 s, list item 0.3 s (the last item gets 0.5 s), table row 0.35 s. **Pauses** (Short ×0.6, Normal, Long ×1.5) scales them. Headings are read a little slower and steadier. Short sentences are grouped into one synthesis call (up to 340 characters; the first is kept to 160 characters so sound starts fast). Between groups in a segment there is a 0.12 s gap. |
+| F3.6d | **Tables.** *With headers* (default): "Table, 2 rows. Columns: Name, Age, City." then each row is read as "Ana: Age 31, City Lisbon." A header is a ruled first row, or a first row whose cells are all filled, not numeric and at most 5 words. *Row by row*: "Ana, 31, Lisbon." *Skip*: "Table skipped." Announcements are localized for en/fr/de/es/pt. Strict mode reads rows without announcements. |
+| F3.6e | **Text repair** before filtering: remove citation marks like `[12]` and `[3–5]`; add the missing space in "end.Next", "a,b" and camelCase run-ons from PDFs or the AX tree, and between long words and digits ("page12"); rejoin words hyphenated across lines; turn ALL-CAPS lines into sentence case so they aren't read letter by letter; drop superscript footnote digits. Brackets and dashes become short pauses. Code blocks are announced ("Code block skipped.") and not read. |
+| F3.6f | **Audio shaping:** trim the model's leading and trailing silence on each chunk (keeping 30 ms and 60 ms), add an 8 ms fade in and out against clicks, then insert the planned pause as real silence. Pauses don't depend on the model. |
 | F3.7 | Model manager: show model status, download with progress (asks for the user's Hugging Face sign-in because the model is gated), verify file hashes, delete. |
 | F3.8 | If the model is missing or fails, fall back to `AVSpeechSynthesizer` and say so in the menu. |
 
@@ -113,7 +117,7 @@ The filter turns raw selected text into clean, speakable text. It runs before TT
 
 **Rules, in order**
 1. **Normalize** Unicode (NFKC), unify line endings, and remove zero-width and control characters.
-2. **Tables**: tab-separated rows from the reader (F1.11) become `cell, cell.` per row. Also detect Markdown or ASCII tables (lines starting/ending with `|`, separator rows like `|---|:--:|`, box-drawing characters `│ ─ ┼ ┌ ┐`). Drop separator rows. Split each row on the pipes and read its cells joined with a pause (`, `), one row per sentence.
+2. **Tables**: tab-separated rows from the reader (F1.11) are read as described in F3.6d. Also detect Markdown or ASCII tables (lines starting/ending with `|`, separator rows like `|---|:--:|`, box-drawing characters `│ ─ ┼ ┌ ┐`). Drop separator rows. Split each row on the pipes and read its cells joined with a pause (`, `), one row per sentence.
 3. **Markup**: remove Markdown emphasis and heading markers (`* _ # > ~ \``), keep link text and drop URLs, and drop HTML tags.
 4. **Code and noise**: collapse runs of symbols (`====`, `-----`, `•••`, `→`), list bullets and numbering prefixes like `1.` or `a)`.
 5. **Alphanumeric-only consumption**: keep tokens made of Unicode letters and digits (so `é`, `ü`, `ñ` survive). Everything else is dropped, except that `. , ? ! ; :` become pause markers so speech keeps a natural rhythm.
@@ -128,11 +132,11 @@ The filter turns raw selected text into clean, speakable text. It runs before TT
 
 | Input | Smart output |
 |---|---|
-| `\| Name \| Age \|`<br>`\|------\|-----\|`<br>`\| Ana \| 31 \|` | `Name, Age. Ana, 31.` |
+| `\| Name \| Age \|`<br>`\|------\|-----\|`<br>`\| Ana \| 31 \|` | `Table, 1 row. Columns: Name, Age. Ana: Age 31.` |
 | `**Note:** see [docs](https://x.io) → §4` | `Note: see docs 4` |
 | `• item one ••• item two` | `item one item two` |
 
-**Requirements**: F4.1 pure Swift with no network or model dependency; F4.2 covered by unit tests with a table of input/output fixtures; F4.3 processes 10,000 characters in under 5 ms; F4.4 a "Preview filtered text" option in the action bar shows what will be spoken.
+**Requirements**: F4.1 pure Swift with no network or model dependency; F4.2 covered by unit tests with a table of input/output fixtures; F4.3 processes 10,000 characters in under 5 ms; F4.4 the action bar's preview shows the reading plan, one segment per line (▸ heading, • list item, ▦ table).
 
 ### 5.5 Notes sidebar (F5)
 

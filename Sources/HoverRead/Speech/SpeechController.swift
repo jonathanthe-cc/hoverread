@@ -38,19 +38,32 @@ final class SpeechController: ObservableObject {
 
     var usesPhonon: Bool { phonon != nil }
 
+    /// Reads `raw` following its structure: headings, paragraphs, lists and tables, with pauses between them.
     func speak(_ raw: String, filter: FilterMode) {
-        let text = SmartFilter.apply(raw, mode: filter)
-        speakFiltered(text, language: TextChunker.language(of: text), voice: nil)
+        let language = TextChunker.language(of: SmartFilter.apply(String(raw.prefix(4000)), mode: .smart))
+        let plan = SpeechPlanner.plan(raw, options: voices.readingOptions(mode: filter, language: language))
+        speak(plan: plan, language: language, voice: nil)
     }
 
     /// Plays a short sample in `voice` (used when choosing a voice).
     func preview(_ voice: Voice) {
-        speakFiltered(voices.sampleText(for: voice), language: voice.language, voice: voice)
+        let sample = SpeechSegment(kind: .paragraph, text: voices.sampleText(for: voice), pauseAfter: 0)
+        speak(plan: [sample], language: voice.language, voice: voice)
     }
 
-    private func speakFiltered(_ text: String, language: String, voice explicitVoice: Voice?) {
+    /// A synthesis job: some text, how to say it, and the silence after it.
+    private struct Chunk {
+        let text: String
+        let kind: SpeechSegment.Kind
+        let pauseAfter: Double
+    }
+
+    /// Pause between chunks of one long paragraph.
+    private let sentenceGap = 0.12
+
+    private func speak(plan: [SpeechSegment], language: String, voice explicitVoice: Voice?) {
         stop()
-        guard !text.isEmpty else { return }
+        guard !plan.isEmpty else { return }
         let voice = explicitVoice ?? voices.voice(for: language)
         let delivery = voices.delivery
         let pace = voices.pace
@@ -60,13 +73,23 @@ final class SpeechController: ObservableObject {
         producerDone = false
 
         guard let phonon else {
-            let utterance = AVSpeechUtterance(string: text)
+            let utterance = AVSpeechUtterance(string: plan.map(\.text).joined(separator: " "))
             utterance.voice = AVSpeechSynthesisVoice(language: language)
             systemVoice.speak(utterance)
             return
         }
 
-        let chunks = TextChunker.sentences(text)
+        // Group each segment's sentences into chunks; only the segment's last chunk carries its pause.
+        var chunks: [Chunk] = []
+        for segment in plan {
+            let pieces = TextChunker.groups(TextChunker.sentences(segment.text),
+                                            firstLimit: chunks.isEmpty ? 160 : 340)
+            for (i, piece) in pieces.enumerated() {
+                chunks.append(Chunk(text: piece, kind: segment.kind,
+                                    pauseAfter: i == pieces.count - 1 ? segment.pauseAfter : sentenceGap))
+            }
+        }
+
         task = Task { [weak self] in
             for chunk in chunks {
                 // Stay a little ahead of playback, not the whole text.
@@ -75,14 +98,20 @@ final class SpeechController: ObservableObject {
                 }
                 if Task.isCancelled { return }
                 do {
+                    // Headings: a touch slower and steadier, so they sound like titles.
+                    let isHeading = chunk.kind == .heading
                     let options = PhononEngine.Options(
                         voiceID: voice.isBuiltIn ? nil : voice.id,
-                        temperature: delivery.temperature,
+                        temperature: isHeading ? min(delivery.temperature, 0.4) : delivery.temperature,
                         seed: delivery.variesSeed ? UInt64.random(in: 1...UInt64(UInt32.max)) : nil,
-                        durationDelta: pace.durationDelta)
-                    let audio = try await phonon.synthesize(chunk, language: language, options: options)
+                        durationDelta: isHeading ? min(pace.durationDelta + 0.1, 0.15) : pace.durationDelta)
+                    let raw = try await phonon.synthesize(chunk.text, language: language, options: options)
                     guard let self, gen == self.generation, !Task.isCancelled else { return }
+                    let audio = AudioShaping.faded(AudioShaping.trimmed(raw))
                     self.player.enqueue(audio)
+                    if chunk.pauseAfter > 0 {
+                        self.player.enqueue(AudioShaping.silence(seconds: chunk.pauseAfter, sampleRate: audio.sampleRate))
+                    }
                 } catch {
                     if Task.isCancelled { return }
                     NSLog("HoverRead: synthesis failed for a chunk: \(error)")

@@ -18,6 +18,27 @@ public enum TextChunker {
         return out
     }
 
+    /// Merges sentences into synthesis chunks. Very short sentences ("Yes.") sound clipped on
+    /// their own, and the model's intonation flows better across a couple of sentences.
+    /// The first chunk stays small so speech starts quickly.
+    public static func groups(_ sentences: [String], firstLimit: Int = 160, limit: Int = 340) -> [String] {
+        var out: [String] = []
+        var current = ""
+        for sentence in sentences {
+            let cap = out.isEmpty ? firstLimit : limit
+            if current.isEmpty {
+                current = sentence
+            } else if current.count + 1 + sentence.count <= cap {
+                current += " " + sentence
+            } else {
+                out.append(current)
+                current = sentence
+            }
+        }
+        if !current.isEmpty { out.append(current) }
+        return out
+    }
+
     /// Breaks an over-long sentence at commas, then at spaces.
     static func splitLong(_ sentence: String, maxLength: Int) -> [String] {
         guard sentence.count > maxLength else { return [sentence] }
