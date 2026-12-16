@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 
 /// Watches the pointer and keyboard, and reports selections worth offering actions for.
 ///
@@ -8,7 +9,7 @@ import ApplicationServices
 /// Select All from the keyboard (⌘A, or ⌃A where an app binds it to Select All, also retried),
 /// and the global hotkey (AX first, then the ⌘C fallback for apps like Zed).
 final class SelectionMonitor {
-    enum Trigger { case hover, mouseUp, selectAll, hotkey }
+    enum Trigger { case hover, mouseUp, selectAll, hotkey, page }
 
     var onSelection: ((CapturedSelection, Trigger) -> Void)?
     var onPointerDown: (() -> Void)?
@@ -21,7 +22,7 @@ final class SelectionMonitor {
     private let reader = SelectionReader()
     private let clipboard = ClipboardReader()
     private var monitors: [Any] = []
-    private var hotKey: HotKey?
+    private var hotKeys: [HotKey] = []
     private var dwellWork: DispatchWorkItem?
     private var lastHoverPoint = CGPoint(x: -1, y: -1)
     private var mouseDownPoint = CGPoint.zero
@@ -30,7 +31,10 @@ final class SelectionMonitor {
     private let mouseUpDelays: [TimeInterval] = [0.08, 0.3, 0.8]
 
     func start() {
-        hotKey = HotKey { [weak self] in self?.readForHotkey() }
+        hotKeys = [
+            HotKey(keyCode: kVK_ANSI_R, modifiers: cmdKey | optionKey) { [weak self] in self?.readForHotkey() },
+            HotKey(keyCode: kVK_ANSI_A, modifiers: controlKey | optionKey) { [weak self] in self?.readPage() },
+        ]
 
         add(.mouseMoved) { [weak self] _ in self?.scheduleHover() }
         add(.leftMouseDown) { [weak self] _ in
@@ -68,6 +72,15 @@ final class SelectionMonitor {
 
     /// Reads the current selection on demand (menu item), with the ⌘C fallback.
     func readNow() { readForHotkey() }
+
+    /// ⌃⌥A: the whole page under the pointer (PDFs), or the visible text of the document.
+    func readPage() {
+        guard AXIsProcessTrusted() else { return }
+        dwellWork?.cancel()
+        if case .selection(let sel) = reader.readPage(at: Self.pointerAX()) {
+            onSelection?(sel, .page)
+        }
+    }
 
     // MARK: - Triggers
 

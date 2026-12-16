@@ -11,7 +11,7 @@ open build/HoverRead.app      # grant Accessibility when asked
 swift run HoverReadChecks     # filter / table / chunking / WAV checks
 build/HoverRead.app/Contents/MacOS/HoverRead --self-test   # silent end-to-end speech check
 ```
-Highlight text anywhere, or rest the pointer on a highlight, and a small bar offers **Speak**. **⌥⌘R** reads the selection on demand (falls back to ⌘C for apps like Zed). **Esc** stops speech.
+Highlight text anywhere, or rest the pointer on a highlight, and a small bar offers **Speak**. **⌥⌘R** reads the selection on demand (falls back to ⌘C for apps like Zed). **⌃⌥A** takes just the page under the pointer in a PDF (or the visible text of a document). **Esc** stops speech.
 
 ## Features (planned)
 - Detects highlighted text under the pointer in any app (macOS Accessibility).

@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import HoverReadCore
+import PDFKit
 
 struct CapturedSelection {
     enum Source { case accessibility, clipboard }
@@ -13,6 +14,8 @@ struct CapturedSelection {
     var pid: pid_t
     var windowTitle: String?
     var source: Source
+    /// What was captured when it isn't a highlight, e.g. "Page 2 of 3" or "Visible text".
+    var label: String? = nil
 }
 
 /// Reads the selected text under a screen point through the Accessibility API.
@@ -75,7 +78,7 @@ final class SelectionReader {
     /// where matching every cell against the text would be slow.
     private let maxTableRestoreLength = 20_000
 
-    private func capture(_ rawText: String, bounds: CGRect?, element: AXUIElement, pid: pid_t, restoreTables: Bool) -> Outcome {
+    private func capture(_ rawText: String, bounds: CGRect?, element: AXUIElement, pid: pid_t, restoreTables: Bool, label: String? = nil) -> Outcome {
         var text = rawText
         if restoreTables, text.count <= maxTableRestoreLength,
            let restored = restoreTableBreaks(in: text, hit: element, bounds: bounds) {
@@ -90,7 +93,8 @@ final class SelectionReader {
             bundleID: running?.bundleIdentifier,
             pid: pid,
             windowTitle: window.flatMap { string($0, kAXTitleAttribute) },
-            source: .accessibility))
+            source: .accessibility,
+            label: label))
     }
 
     /// Asks Chromium/Electron apps (Chrome, Helium, VS Code, Slack…) to build their accessibility tree.
@@ -105,6 +109,163 @@ final class SelectionReader {
         if manual != .success, let id = app.bundleIdentifier, chromeFamily.contains(id) {
             AXUIElementSetAttributeValue(el, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
         }
+    }
+
+    // MARK: - Page under the pointer (⌃⌥A)
+
+    /// The page under the pointer, else the most visible page in the front window (PDFs:
+    /// Preview exposes one AXPage per page). Documents without pages give their visible text.
+    func readPage(at point: CGPoint, fallbackPID: pid_t? = nil) -> Outcome {
+        var hit: AXUIElement?
+        var pid: pid_t = 0
+        if AXUIElementCopyElementAtPosition(systemWide, Float(point.x), Float(point.y), &hit) == .success, let h = hit {
+            AXUIElementGetPid(h, &pid)
+            if pid == ownPID { hit = nil }
+        }
+        if hit == nil {
+            if let fallbackPID { pid = fallbackPID } else {
+                guard let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != ownPID else { return .nothing }
+                pid = front.processIdentifier
+            }
+        }
+
+        // 1. A page element containing the pointer.
+        if let h = hit, let page = ancestor(of: h, where: isPage) {
+            return pageOutcome(page, pid: pid)
+        }
+        // 2. The most visible page in the front window (pointer elsewhere, e.g. over a margin).
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.6)
+        let window = axElement(app, kAXFocusedWindowAttribute)
+        if let window, let page = mostVisiblePage(in: window) {
+            return pageOutcome(page, pid: pid)
+        }
+        // 3. No pages: the visible text of the text view or web page under the pointer.
+        if let h = hit ?? window, let (text, frame) = visibleText(near: h), !text.isEmpty {
+            return capture(text, bounds: frame, element: h, pid: pid, restoreTables: false, label: "Visible text")
+        }
+        return .nothing
+    }
+
+    private func isPage(_ el: AXUIElement) -> Bool {
+        let role = string(el, kAXRoleAttribute) ?? ""
+        if role == "AXPage" { return true }
+        // Chromium's PDF viewer and some readers label page regions "Page 3".
+        let label = (string(el, kAXDescriptionAttribute) ?? string(el, kAXTitleAttribute) ?? "").lowercased()
+        return label.range(of: #"^page \d+"#, options: .regularExpression) != nil
+    }
+
+    private func pageOutcome(_ page: AXUIElement, pid: pid_t) -> Outcome {
+        var label = "Page"
+        var index: Int?
+        if let parent = axElement(page, kAXParentAttribute) {
+            let pages = elements(parent, kAXChildrenAttribute).filter(isPage)
+            if let i = pages.firstIndex(where: { CFEqual($0, page) }) {
+                index = i
+                label = "Page \(i + 1) of \(pages.count)"
+            }
+        }
+        // Preview's AX text for a page can come out in drawing order (words scrambled), while
+        // PDFKit's text for the same page is in reading order. Use the file when the window names one.
+        var text = ""
+        if let index, let window = axElement(page, kAXWindowAttribute),
+           let doc = string(window, kAXDocumentAttribute), let url = URL(string: doc), url.isFileURL,
+           url.pathExtension.lowercased() == "pdf",
+           let pdf = PDFDocument(url: url), index < pdf.pageCount,
+           let pageText = pdf.page(at: index)?.string {
+            text = pageText
+        }
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { text = staticText(in: page) }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .nothing }
+        return capture(text, bounds: frame(page), element: page, pid: pid, restoreTables: false, label: label)
+    }
+
+    private func mostVisiblePage(in window: AXUIElement) -> AXUIElement? {
+        guard let windowFrame = frame(window) else { return nil }
+        var best: (AXUIElement, CGFloat)?
+        var queue = [window]
+        var visited = 0
+        while !queue.isEmpty, visited < 400 {
+            let el = queue.removeFirst()
+            visited += 1
+            if isPage(el) {
+                if let f = frame(el) {
+                    let overlap = f.intersection(windowFrame)
+                    let area = overlap.isNull ? 0 : overlap.width * overlap.height
+                    if area > (best?.1 ?? 0) { best = (el, area) }
+                }
+                continue // don't look inside pages
+            }
+            queue.append(contentsOf: elements(el, kAXChildrenAttribute))
+        }
+        return best?.0
+    }
+
+    /// Text views: the visible character range. Web pages: static text inside the visible area.
+    private func visibleText(near start: AXUIElement) -> (String, CGRect?)? {
+        var current: AXUIElement? = start
+        for _ in 0..<maxDepth {
+            guard let el = current else { break }
+            if let rangeValue = copy(el, kAXVisibleCharacterRangeAttribute),
+               let text = copyParam(el, kAXStringForRangeParameterizedAttribute, rangeValue) as? String, !text.isEmpty {
+                return (text, frame(el))
+            }
+            if string(el, kAXRoleAttribute) == "AXWebArea" {
+                let visible = visibleArea(of: el)
+                return (staticText(in: el, within: visible), visible)
+            }
+            current = axElement(el, kAXParentAttribute)
+        }
+        return nil
+    }
+
+    /// A web area's frame clipped to its window, i.e. what is on screen.
+    private func visibleArea(of el: AXUIElement) -> CGRect? {
+        guard let f = frame(el) else { return nil }
+        guard let window = axElement(el, kAXWindowAttribute), let w = frame(window) else { return f }
+        let clipped = f.intersection(w)
+        return clipped.isNull ? f : clipped
+    }
+
+    /// Static text under `root`, in reading order, optionally only what lies inside `area`.
+    /// A new line starts when the next piece of text sits lower on screen.
+    private func staticText(in root: AXUIElement, within area: CGRect? = nil) -> String {
+        var out = ""
+        var lastFrame: CGRect?
+        var visited = 0
+        func walk(_ el: AXUIElement, _ depth: Int) {
+            guard depth < 40, visited < 6000 else { return }
+            visited += 1
+            let f = frame(el)
+            if let area, let f, !f.intersects(area) { return } // skip what's scrolled out of view
+            if string(el, kAXRoleAttribute) == (kAXStaticTextRole as String) {
+                let piece = string(el, kAXValueAttribute) ?? ""
+                guard !piece.isEmpty else { return }
+                if !out.isEmpty {
+                    if let f, let last = lastFrame, f.minY >= last.maxY - 2 { out += "\n" } else { out += " " }
+                }
+                out += piece
+                if let f { lastFrame = f }
+                return
+            }
+            for child in elements(el, kAXChildrenAttribute) { walk(child, depth + 1) }
+        }
+        walk(root, 0)
+        return out
+    }
+
+    private func ancestor(of start: AXUIElement, where test: (AXUIElement) -> Bool) -> AXUIElement? {
+        var current: AXUIElement? = start
+        for _ in 0..<maxDepth {
+            guard let el = current else { return nil }
+            if test(el) { return el }
+            current = axElement(el, kAXParentAttribute)
+        }
+        return nil
+    }
+
+    private func frame(_ el: AXUIElement) -> CGRect? {
+        copy(el, "AXFrame").flatMap(rect)
     }
 
     // MARK: - Selection lookup

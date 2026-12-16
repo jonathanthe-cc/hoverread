@@ -49,6 +49,27 @@ if CommandLine.arguments.contains("--self-test") {
     exit(ok ? 0 : 1)
 }
 
+if let i = CommandLine.arguments.firstIndex(of: "--dump-ax"), CommandLine.arguments.count > i + 2,
+   let pid = pid_t(CommandLine.arguments[i + 1]) {
+    AXDump.run(pid: pid, to: CommandLine.arguments[i + 2])
+    exit(0)
+}
+
+// Developer aid: `--read-page <pid> <output file>` runs the ⌃⌥A reader against that app
+// (pointer ignored) and writes the label, length and the first and last 60 characters.
+if let i = CommandLine.arguments.firstIndex(of: "--read-page"), CommandLine.arguments.count > i + 2,
+   let pid = pid_t(CommandLine.arguments[i + 1]) {
+    let out: String
+    if case .selection(let sel) = SelectionReader().readPage(at: CGPoint(x: -100_000, y: -100_000), fallbackPID: pid) {
+        let flat = sel.text.replacingOccurrences(of: "\n", with: " ⏎ ")
+        out = "label: \(sel.label ?? "-")\nchars: \(sel.text.count)\nstart: \(flat.prefix(60))\nend: \(flat.suffix(60))\n"
+    } else {
+        out = "nothing\n"
+    }
+    try? out.write(toFile: CommandLine.arguments[i + 2], atomically: true, encoding: .utf8)
+    exit(0)
+}
+
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     let delegate = AppDelegate()

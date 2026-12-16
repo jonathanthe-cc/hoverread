@@ -133,6 +133,13 @@ private struct ActionBarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 2) {
+                if let label = model.selection?.label {
+                    Text(label)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 6)
+                        .padding(.trailing, 2)
+                }
                 if speech.isSpeaking {
                     BarButton(title: "Stop", symbol: "stop.fill", action: onStop)
                 } else {

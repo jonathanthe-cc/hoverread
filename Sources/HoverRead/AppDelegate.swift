@@ -102,6 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(speakItem)
         }
         menu.addItem(item("Read selection now (⌥⌘R)", #selector(readNow)))
+        menu.addItem(item("Read this page (⌃⌥A)", #selector(readPage)))
         menu.addItem(.separator())
 
         let hover = item("Show actions on hover", #selector(toggleHover))
@@ -229,6 +230,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // From the menu the pointer is on the menu bar, so this reads the focused element or uses ⌘C.
     @objc private func readNow() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.monitor.readNow() }
+    }
+
+    // From the menu the pointer is on the menu bar, so this reads the most visible page of the front window.
+    @objc private func readPage() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.monitor.readPage() }
     }
 
     @objc private func toggleHover() {
