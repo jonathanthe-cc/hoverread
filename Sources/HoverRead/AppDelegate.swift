@@ -18,6 +18,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         get { defaults.object(forKey: "hoverEnabled") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "hoverEnabled"); monitor.hoverEnabled = newValue }
     }
+    private var selectAllEnabled: Bool {
+        get { defaults.object(forKey: "selectAllEnabled") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "selectAllEnabled"); monitor.selectAllEnabled = newValue }
+    }
     private var filterMode: FilterMode {
         get { FilterMode(rawValue: defaults.string(forKey: "filterMode") ?? "") ?? .smart }
         set { defaults.set(newValue.rawValue, forKey: "filterMode"); bar.model.filter = newValue }
@@ -46,6 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         monitor.hoverEnabled = hoverEnabled
+        monitor.selectAllEnabled = selectAllEnabled
         monitor.onSelection = { [weak self] sel, trigger in
             MainActor.assumeIsolated { self?.handle(sel, trigger) }
         }
@@ -102,6 +107,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let hover = item("Show actions on hover", #selector(toggleHover))
         hover.state = hoverEnabled ? .on : .off
         menu.addItem(hover)
+        let selectAll = item("Show actions after Select All (⌘A / ⌃A)", #selector(toggleSelectAll))
+        selectAll.state = selectAllEnabled ? .on : .off
+        menu.addItem(selectAll)
 
         let filterItem = NSMenuItem(title: "Speech filter", action: nil, keyEquivalent: "")
         let filterMenu = NSMenu()
@@ -146,6 +154,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hoverEnabled.toggle()
         if !hoverEnabled { bar.hide() }
     }
+
+    @objc private func toggleSelectAll() { selectAllEnabled.toggle() }
 
     @objc private func chooseFilter(_ sender: NSMenuItem) {
         if let raw = sender.representedObject as? String, let mode = FilterMode(rawValue: raw) { filterMode = mode }

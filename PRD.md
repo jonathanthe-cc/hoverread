@@ -73,6 +73,7 @@ The target TTS model is [gradium/phonon-40m-multilingual](https://huggingface.co
 | F1.4 | Read `kAXSelectedTextAttribute` and `kAXSelectedTextRangeAttribute`. Use `kAXBoundsForRangeParameterizedAttribute` to check that the pointer is **inside the selection's bounds** before showing anything. |
 | F1.5 | If the app doesn't expose AX text (some Electron, Java or canvas apps), fall back to an **opt-in** clipboard capture: send ⌘C, read the pasteboard, then restore the previous pasteboard contents. This fallback only runs from the global hotkey, never on hover. |
 | F1.6 | A global hotkey (default ⌥⌘R) acts on the current selection without hovering. |
+| F1.6a | **Select All** (⌘A, or ⌃A where an app binds it to Select All) also triggers a read, with the same retries as mouse-up. It reads the frontmost app's focused element, since the pointer may be anywhere. Can be turned off in the menu. |
 | F1.7 | Never show the action bar in secure text fields or password managers; keep a user-editable app blocklist. |
 | F1.8 | Selection text is held only in memory until the user acts on it. |
 | F1.9 | Read again at 0.3 s and 0.8 s after mouse-up if the first read finds nothing; Chromium-based apps and PDF views build their AX data lazily (found with SelectionProbe). |

@@ -54,13 +54,33 @@ final class SelectionReader {
                 found = searchUp(from: focused)
             }
         }
-        guard let (rawText, bounds) = found, !rawText.isEmpty else { return .nothing }
-        var text = rawText
+        guard let (text, bounds) = found, !text.isEmpty else { return .nothing }
+        return capture(text, bounds: bounds, element: element, pid: pid, restoreTables: restoreTables)
+    }
 
-        if restoreTables, let restored = restoreTableBreaks(in: text, hit: element, bounds: bounds) {
+    /// The selection in the frontmost app's focused element, wherever the pointer is (for Select All).
+    func readFocused(restoreTables: Bool) -> Outcome {
+        guard let front = NSWorkspace.shared.frontmostApplication,
+              front.processIdentifier != ownPID else { return .nothing }
+        let pid = front.processIdentifier
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.6)
+        guard let focused = axElement(app, kAXFocusedUIElementAttribute) else { return .nothing }
+        if isSecure(focused) { return .secure }
+        guard let (text, bounds) = searchUp(from: focused), !text.isEmpty else { return .nothing }
+        return capture(text, bounds: bounds, element: focused, pid: pid, restoreTables: restoreTables)
+    }
+
+    /// Table restoration is skipped for very long selections (e.g. Select All on a whole page),
+    /// where matching every cell against the text would be slow.
+    private let maxTableRestoreLength = 20_000
+
+    private func capture(_ rawText: String, bounds: CGRect?, element: AXUIElement, pid: pid_t, restoreTables: Bool) -> Outcome {
+        var text = rawText
+        if restoreTables, text.count <= maxTableRestoreLength,
+           let restored = restoreTableBreaks(in: text, hit: element, bounds: bounds) {
             text = restored
         }
-
         let running = NSRunningApplication(processIdentifier: pid)
         let window = axElement(element, kAXWindowAttribute)
         return .selection(CapturedSelection(

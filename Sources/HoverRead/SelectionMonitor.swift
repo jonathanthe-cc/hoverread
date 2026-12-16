@@ -5,15 +5,17 @@ import ApplicationServices
 ///
 /// Triggers: resting on a highlight (hover), finishing a highlight (mouse-up after a drag or
 /// double/triple click, retried because Chromium and PDF views update their AX data late),
+/// Select All from the keyboard (⌘A, or ⌃A where an app binds it to Select All, also retried),
 /// and the global hotkey (AX first, then the ⌘C fallback for apps like Zed).
 final class SelectionMonitor {
-    enum Trigger { case hover, mouseUp, hotkey }
+    enum Trigger { case hover, mouseUp, selectAll, hotkey }
 
     var onSelection: ((CapturedSelection, Trigger) -> Void)?
     var onPointerDown: (() -> Void)?
     var onEscape: (() -> Void)?
 
     var hoverEnabled = true
+    var selectAllEnabled = true
     var dwell: TimeInterval = 0.35
 
     private let reader = SelectionReader()
@@ -46,10 +48,16 @@ final class SelectionMonitor {
         add(.leftMouseUp) { [weak self] event in
             guard let self, self.dragged || event.clickCount >= 2 else { return }
             self.mouseUpGeneration += 1
-            self.readAfterMouseUp(at: Self.pointerAX(), attempt: 0, generation: self.mouseUpGeneration)
+            self.readWithRetries(.mouseUp, at: Self.pointerAX(), attempt: 0, generation: self.mouseUpGeneration)
         }
         add(.keyDown) { [weak self] event in
-            if event.keyCode == 53 { self?.onEscape?() } // Esc
+            guard let self else { return }
+            if event.keyCode == 53 { self.onEscape?(); return } // Esc
+            if self.selectAllEnabled, Self.isSelectAll(event) {
+                self.dwellWork?.cancel()
+                self.mouseUpGeneration += 1
+                self.readWithRetries(.selectAll, at: Self.pointerAX(), attempt: 0, generation: self.mouseUpGeneration)
+            }
         }
 
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -85,22 +93,34 @@ final class SelectionMonitor {
         }
     }
 
-    private func readAfterMouseUp(at point: CGPoint, attempt: Int, generation: Int) {
+    /// Mouse-up and Select All: apps update their AX selection late, so try again a few times.
+    /// Select All reads the frontmost app's focused element, since the pointer may be anywhere.
+    private func readWithRetries(_ trigger: Trigger, at point: CGPoint, attempt: Int, generation: Int) {
         guard AXIsProcessTrusted() else { return }
         let delay = attempt == 0 ? mouseUpDelays[0] : mouseUpDelays[attempt] - mouseUpDelays[attempt - 1]
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, generation == self.mouseUpGeneration else { return } // a newer selection started
-            switch self.reader.read(at: point, restoreTables: true) {
+            let outcome = trigger == .selectAll
+                ? self.reader.readFocused(restoreTables: true)
+                : self.reader.read(at: point, restoreTables: true)
+            switch outcome {
             case .selection(let sel):
-                self.onSelection?(sel, .mouseUp)
+                self.onSelection?(sel, trigger)
             case .secure:
                 return
             case .nothing:
                 if attempt + 1 < self.mouseUpDelays.count {
-                    self.readAfterMouseUp(at: point, attempt: attempt + 1, generation: generation)
+                    self.readWithRetries(trigger, at: point, attempt: attempt + 1, generation: generation)
                 }
             }
         }
+    }
+
+    /// ⌘A, or ⌃A (Select All in some apps and setups), with no other modifiers. Layout-independent.
+    static func isSelectAll(_ event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        guard mods == .command || mods == .control else { return false }
+        return event.charactersIgnoringModifiers?.lowercased() == "a"
     }
 
     private func readForHotkey() {
