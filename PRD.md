@@ -1,0 +1,216 @@
+# HoverRead — Product Requirements Document
+
+| | |
+|---|---|
+| Status | Draft v0.1 |
+| Date | 2026-12-16 |
+| Platform | macOS 15+ on Apple silicon |
+| Repo | Public from day 1 |
+
+## 1. Summary
+
+HoverRead is a system-wide macOS menu bar app. When you highlight text in any app and hover over it, HoverRead offers three actions: **read it aloud** with a local TTS model, **add it to your notes**, or **ask Gemini** about it. Notes live in a sidebar that works as a brain-dump of everything you collected while reading.
+
+Everything runs on the machine. The one exception is the Gemini request, which needs your own API key.
+
+## 2. Goals and non-goals
+
+### Goals
+1. Detect highlighted text under the mouse pointer in any app that exposes text through macOS Accessibility.
+2. Offer TTS, Add to Note and Ask Gemini from a floating action bar near the pointer and from the menu bar icon.
+3. Speak text through a smart filter that drops table pipes, markup and symbols, so only real words are read.
+4. Keep a searchable notes sidebar of saved passages.
+5. Stay fully local: no telemetry, no accounts, no cloud storage. Only Gemini calls leave the machine.
+
+### Non-goals (v1)
+- Windows or Linux builds.
+- Syncing notes between devices.
+- OCR of text inside images or video (later, see §11).
+- A Mac App Store build (sandboxed apps can't read other apps through Accessibility).
+
+## 3. Users and core scenarios
+
+The primary user reads a lot on screen (docs, PDFs, web articles, chat, code reviews) and wants to listen, capture and question passages without switching apps.
+
+| # | Scenario | Expected result |
+|---|---|---|
+| S1 | Highlight a paragraph in Safari, hover over it | Action bar appears within 400 ms of the pointer resting on the selection |
+| S2 | Click **Speak** | Audio starts in under 300 ms; the text is filtered first |
+| S3 | Highlight a Markdown table, click **Speak** | Pipes and `|---|` rows are skipped; cells are read as a list |
+| S4 | Click **Add to Note** | Passage is saved with source app, window title and time; a short confirmation shows |
+| S5 | Click **Ask Gemini** | A prompt field opens with the passage attached; the answer streams into a panel and can be saved to notes |
+| S6 | Open the notes sidebar | All saved passages, newest first, searchable, exportable to Markdown |
+
+## 4. Feasibility check (done 2026-12-16)
+
+The target TTS model is [gradium/phonon-40m-multilingual](https://huggingface.co/gradium/phonon-40m-multilingual).
+
+| Question | Answer |
+|---|---|
+| Is Apple silicon supported? | Yes. The `ptts` runtime (Rust, no PyTorch) ships macOS Apple silicon builds, a Swift package (macOS 15+, Apple silicon), a Core ML path and a Metal device option. |
+| Tested on this MacBook? | Yes: Apple M2, 8 GB RAM. `ptts` with `--quant q8` produced 4.8 s of 24 kHz speech in 0.27 s wall time (about 18x real time) on CPU. |
+| Model size | ~40M parameters (50.5M including the codec). `model.q8.gguf` is 71 MB; the full download is 246 MB. |
+| Languages | English, French, German, Spanish, Portuguese. |
+| Output | 24 kHz mono, streamable in chunks (first audio in ~7 ms per Gradium's benchmark). |
+| Voices | Built-in default voice plus about 100 catalog voices in `gradium/phonon-voices`. |
+| Access | Gated on Hugging Face. Accept the terms on the model page, then sign in with `hf auth login`. |
+| License | Weights: **CC BY-NC 4.0** (non-commercial). Runtime code: MIT or Apache-2.0. |
+
+**Consequences for the product**
+- Model weights are **never committed** to this public repo. They are downloaded on first run into `~/Library/Application Support/HoverRead/models/` (or `./models/` in development, which is git-ignored).
+- HoverRead itself is open source, but any build that bundles or uses Phonon is non-commercial while that license applies. The README must say so.
+- The TTS engine sits behind a protocol so another local model or `AVSpeechSynthesizer` can be swapped in (also the fallback if the model is missing).
+
+## 5. Functional requirements
+
+### 5.1 Selection detection (F1)
+
+| ID | Requirement |
+|---|---|
+| F1.1 | Ask for Accessibility permission on first launch, with a screen explaining why and a button to System Settings. |
+| F1.2 | Track the pointer with a low-cost global mouse-moved monitor (`NSEvent.addGlobalMonitorForEvents`). |
+| F1.3 | When the pointer rests for a dwell time (default 350 ms, configurable), get the element under it with `AXUIElementCopyElementAtPosition`. |
+| F1.4 | Read `kAXSelectedTextAttribute` and `kAXSelectedTextRangeAttribute`. Use `kAXBoundsForRangeParameterizedAttribute` to check that the pointer is **inside the selection's bounds** before showing anything. |
+| F1.5 | If the app doesn't expose AX text (some Electron, Java or canvas apps), fall back to an **opt-in** clipboard capture: send ⌘C, read the pasteboard, then restore the previous pasteboard contents. This fallback only runs from the global hotkey, never on hover. |
+| F1.6 | A global hotkey (default ⌥⌘R) acts on the current selection without hovering. |
+| F1.7 | Never show the action bar in secure text fields or password managers; keep a user-editable app blocklist. |
+| F1.8 | Selection text is held only in memory until the user acts on it. |
+
+### 5.2 Action bar and menu bar (F2)
+
+| ID | Requirement |
+|---|---|
+| F2.1 | A small non-activating floating panel (`NSPanel`, `.nonactivatingPanel`) appears next to the selection with three buttons: **Speak**, **Add to Note**, **Ask Gemini**. It must not steal focus from the current app. |
+| F2.2 | The panel hides when the pointer leaves the selection plus a margin, on Esc, or after 4 s of no interaction. |
+| F2.3 | The menu bar icon (`MenuBarExtra`) offers the same three actions on the last detected selection, plus: Stop speaking, Open Notes, Pause hover detection, Settings, Quit. |
+| F2.4 | While speaking, the menu bar icon shows a playing state; clicking it stops playback. |
+
+### 5.3 Text-to-speech (F3)
+
+| ID | Requirement |
+|---|---|
+| F3.1 | Use Phonon 40m multilingual through the `ptts` runtime, in process via its Swift package. If that isn't usable, run the bundled `ptts` binary as a child process with streamed PCM output. |
+| F3.2 | Load the model once at launch and keep it warm (~100 MB of memory with q8 weights). |
+| F3.3 | Stream audio chunks to `AVAudioEngine` so playback starts before synthesis ends. |
+| F3.4 | Split long text into sentences and synthesize them in a queue; Stop cancels the queue at once. |
+| F3.5 | Pick the language automatically with `NLLanguageRecognizer`, limited to en/fr/de/es/pt, with a manual override. |
+| F3.6 | Settings: voice, speed, quantization (q8 default, q4k for lower memory), device (auto/cpu/metal). |
+| F3.7 | Model manager: show model status, download with progress (asks for the user's Hugging Face sign-in because the model is gated), verify file hashes, delete. |
+| F3.8 | If the model is missing or fails, fall back to `AVSpeechSynthesizer` and say so in the menu. |
+
+### 5.4 Smart filter (F4)
+
+The filter turns raw selected text into clean, speakable text. It runs before TTS and, optionally, before saving notes.
+
+**Rules, in order**
+1. **Normalize** Unicode (NFKC), unify line endings, and remove zero-width and control characters.
+2. **Tables**: detect Markdown or ASCII tables (lines starting/ending with `|`, separator rows like `|---|:--:|`, box-drawing characters `│ ─ ┼ ┌ ┐`). Drop separator rows. Split each row on the pipes and read its cells joined with a pause (`, `), one row per sentence.
+3. **Markup**: remove Markdown emphasis and heading markers (`* _ # > ~ \``), keep link text and drop URLs, and drop HTML tags.
+4. **Code and noise**: collapse runs of symbols (`====`, `-----`, `•••`, `→`), list bullets and numbering prefixes like `1.` or `a)`.
+5. **Alphanumeric-only consumption**: keep tokens made of Unicode letters and digits (so `é`, `ü`, `ñ` survive). Everything else is dropped, except that `. , ? ! ; :` become pause markers so speech keeps a natural rhythm.
+6. **Whitespace**: collapse to single spaces and trim.
+
+**Modes**
+- *Smart* (default): rules 1–6.
+- *Strict*: letters, digits and spaces only, no pause markers.
+- *Off*: speak the text as selected.
+
+**Examples**
+
+| Input | Smart output |
+|---|---|
+| `\| Name \| Age \|`<br>`\|------\|-----\|`<br>`\| Ana \| 31 \|` | `Name, Age. Ana, 31.` |
+| `**Note:** see [docs](https://x.io) → §4` | `Note: see docs 4` |
+| `• item one ••• item two` | `item one item two` |
+
+**Requirements**: F4.1 pure Swift with no network or model dependency; F4.2 covered by unit tests with a table of input/output fixtures; F4.3 processes 10,000 characters in under 5 ms; F4.4 a "Preview filtered text" option in the action bar shows what will be spoken.
+
+### 5.5 Notes sidebar (F5)
+
+| ID | Requirement |
+|---|---|
+| F5.1 | A notes window with a sidebar (`NavigationSplitView`): list of notes on the left, detail on the right. It can also dock as a narrow panel on the screen edge. |
+| F5.2 | Each note stores: id, raw text, filtered text, source app name and bundle id, window title, URL if the browser exposes it through AX, created time, tags, and an optional Gemini Q&A. |
+| F5.3 | Group by day and by source; full-text search (SQLite FTS5); tags; pin; edit; delete with undo. |
+| F5.4 | "Speak note" and "Ask Gemini about note" from the sidebar. |
+| F5.5 | Export one note, a selection or everything to Markdown; copy as Markdown. |
+| F5.6 | Storage: SQLite (via GRDB) in `~/Library/Application Support/HoverRead/notes.sqlite`. No cloud sync. |
+
+### 5.6 Ask Gemini (F6)
+
+| ID | Requirement |
+|---|---|
+| F6.1 | The API key is entered in Settings and stored in the macOS **Keychain**, never in a file or the repo. |
+| F6.2 | Call the Gemini API (`generateContent` with streaming) with the selected passage as context and the user's question. Quick prompts: Explain, Summarize, Translate, Define. |
+| F6.3 | The model name is a setting, defaulting to Google's current Flash model. |
+| F6.4 | The answer streams into a floating panel with Copy, Speak answer and Save to note. |
+| F6.5 | Before the first call, show a one-time notice that the passage is sent to Google. |
+| F6.6 | If there is no key or no network, the button explains why and links to Settings. |
+
+### 5.7 Settings (F7)
+General (launch at login, hover dwell time, hotkey, app blocklist), Speech (voice, speed, filter mode, model manager), Gemini (API key, model, quick prompts), Notes (storage location, export).
+
+## 6. Non-functional requirements
+
+| Area | Target |
+|---|---|
+| Privacy | No telemetry, analytics or crash upload. Network only for Gemini and the one-time model download. |
+| Performance | Idle CPU < 1%; action bar ≤ 400 ms after dwell; first audio ≤ 300 ms after Speak. |
+| Memory | ≤ 250 MB resident with the model loaded (must run well on an 8 GB M2). |
+| Permissions | Accessibility only; Input Monitoring only if the user enables the clipboard fallback hotkey. |
+| Accessibility | Action bar and notes are fully VoiceOver- and keyboard-operable. |
+| Distribution | Signed and notarized DMG from GitHub Releases; not sandboxed (required for cross-app Accessibility). |
+| Security | Keychain for secrets; no secrets in logs; secure fields ignored. |
+
+## 7. Architecture
+
+```
+HoverRead.app (Swift 6, SwiftUI + AppKit)
+├── App/                MenuBarExtra, Settings, onboarding
+├── Selection/          PointerMonitor, AXSelectionReader, ClipboardFallback
+├── UI/                 ActionBarPanel (NSPanel), GeminiPanel, NotesWindow
+├── TextFilter/         SmartFilter (pure, tested)
+├── Speech/             TTSEngine protocol
+│     ├── PhononEngine      (ptts Swift package / bundled ptts binary)
+│     └── SystemEngine      (AVSpeechSynthesizer fallback)
+│   AudioPlayer (AVAudioEngine, streamed PCM), ModelManager
+├── Notes/              NoteStore (GRDB + FTS5), MarkdownExporter
+└── Gemini/             GeminiClient (URLSession streaming), KeychainStore
+```
+
+Data flow: pointer dwell → AX read → selection → action bar → (SmartFilter → PhononEngine → AudioPlayer) | NoteStore | GeminiClient.
+
+## 8. Milestones
+
+| Milestone | Scope | Done when |
+|---|---|---|
+| M0 Spike | Done: model downloaded and benchmarked on M2 | §4 table filled |
+| M1 Skeleton | Menu bar app, permission onboarding, hotkey reads selection | Selection from Safari, Notes, VS Code printed in a debug panel |
+| M2 Hover | Dwell detection, bounds check, action bar | S1 passes in 5 test apps |
+| M3 Speech | SmartFilter + PhononEngine + streaming player + fallback | S2, S3 pass; filter tests green |
+| M4 Notes | NoteStore, sidebar, search, export | S4, S6 pass |
+| M5 Gemini | Keychain, client, streaming panel, save to note | S5 passes |
+| M6 Release | Settings polish, signing, notarization, DMG, README | v0.1.0 tagged on GitHub |
+
+## 9. Success metrics (measured locally, opt-in display only)
+- Selection detected on hover in ≥ 90% of attempts across Safari, Chrome, Preview (PDF), Notes, Mail, VS Code.
+- Median Speak-to-first-audio ≤ 300 ms on M2.
+- Zero network requests other than Gemini and model download (checked with Little Snitch / `nettop` during QA).
+
+## 10. Risks
+
+| Risk | Mitigation |
+|---|---|
+| Some apps don't expose selection via AX (Electron, canvas editors, some PDF viewers) | Hotkey + opt-in clipboard fallback; maintain a compatibility table |
+| Selection bounds unavailable, so hover can't be confirmed | Fall back to showing the bar near the pointer only after a hotkey or a mouse-up that ends a drag-select |
+| CC BY-NC license limits commercial use | Keep weights out of the repo, download on demand, state the license clearly; TTS engine is swappable |
+| Gated model download needs a Hugging Face account | Model manager walks the user through accepting terms and signing in; system voice fallback until done |
+| Hover popups feel intrusive | Dwell time setting, pause toggle, per-app blocklist, hotkey-only mode |
+
+## 11. Later
+OCR for text in images (Vision framework), per-app voice profiles, note linking and daily digest, local LLM option instead of Gemini, Shortcuts/AppleScript actions.
+
+## 12. Open questions
+1. Should notes save the raw text, the filtered text, or both by default? (Draft: both, show raw.)
+2. Should table cells be read with header names ("Name: Ana, Age: 31")? (Draft: v2 option.)
+3. Hover-to-show vs hotkey-only as the default mode for new users?

@@ -1,0 +1,22 @@
+# Model weights (gated, CC BY-NC 4.0, large) — never commit
+models/
+*.gguf
+*.safetensors
+
+# Secrets
+.env
+*.env
+secrets/
+
+# Xcode / SwiftPM
+.build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+.swiftpm/
+
+# macOS
+.DS_Store
+
+# Audio test output
+*.wav
