@@ -76,13 +76,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Menu bar
 
     private func updateIcon() {
-        let symbol: String
-        if !AXIsProcessTrusted() { symbol = "exclamationmark.triangle" }
-        else if speech?.isSpeaking == true { symbol = "waveform" }
-        else { symbol = "text.bubble" }
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "HoverRead")
-        image?.isTemplate = true
-        statusItem.button?.image = image
+        if !AXIsProcessTrusted() {
+            let warning = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: "HoverRead needs Accessibility permission")
+            warning?.isTemplate = true
+            statusItem.button?.image = warning
+            statusItem.button?.toolTip = "HoverRead needs Accessibility permission"
+            return
+        }
+        statusItem.button?.image = MenuBarIcon.image(speaking: speech?.isSpeaking == true)
         statusItem.button?.toolTip = "HoverRead"
     }
 

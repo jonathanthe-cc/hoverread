@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="128" alt="HoverRead icon: a highlighted line of text turning into a sound wave">
+
 # HoverRead
 
 A local-first macOS menu bar app: highlight text anywhere, hover over it, and **speak it**, **save it to notes**, or **ask Gemini** about it.
@@ -50,6 +52,9 @@ Ask Gemini uses **Gemini 3.5 Flash Lite** with your own Google AI Studio key.
    Running from a terminal, `export GEMINI_API_KEY=...` also works.
 
 Never commit your key. `.env` files are git-ignored.
+
+## Icon
+A highlighted line of text turning into a sound wave. Generated in code: `swift scripts/make-icon.swift Resources/AppIcon.icns docs/icon.png`. The menu bar uses a monochrome version (`MenuBarIcon.swift`).
 
 ## License
 HoverRead's code is MIT licensed (see [LICENSE](LICENSE)).
