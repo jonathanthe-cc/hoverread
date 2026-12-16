@@ -23,3 +23,7 @@ xcuserdata/
 
 # Tool build output
 Tools/*/build/
+
+# App build output and downloaded runtime
+build/
+vendor/

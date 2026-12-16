@@ -2,7 +2,16 @@
 
 A local-first macOS menu bar app: highlight text anywhere, hover over it, and **speak it**, **save it to notes**, or **ask Gemini** about it.
 
-> Status: planning. See [PRD.md](PRD.md).
+> Status: v0.1 in progress. Highlight detection, action bar and on-device speech work; notes and Gemini are next. See [PRD.md](PRD.md).
+
+## Build and run
+```sh
+scripts/build-app.sh          # downloads + verifies the ptts runtime, builds and signs build/HoverRead.app
+open build/HoverRead.app      # grant Accessibility when asked
+swift run HoverReadChecks     # filter / table / chunking / WAV checks
+build/HoverRead.app/Contents/MacOS/HoverRead --self-test   # silent end-to-end speech check
+```
+Highlight text anywhere, or rest the pointer on a highlight, and a small bar offers **Speak**. **⌥⌘R** reads the selection on demand (falls back to ⌘C for apps like Zed). **Esc** stops speech.
 
 ## Features (planned)
 - Detects highlighted text under the pointer in any app (macOS Accessibility).

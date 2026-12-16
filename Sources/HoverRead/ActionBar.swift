@@ -1,0 +1,188 @@
+import AppKit
+import SwiftUI
+import HoverReadCore
+
+/// Shared state between the bar's SwiftUI view and the app.
+@MainActor
+final class ActionBarModel: ObservableObject {
+    @Published var selection: CapturedSelection?
+    @Published var filter: FilterMode = .smart
+    @Published var showPreview = false
+
+    var preview: String {
+        guard let text = selection?.text else { return "" }
+        return SmartFilter.apply(text, mode: filter)
+    }
+}
+
+/// A small floating bar next to the highlight. It never takes focus from the app you're reading in.
+@MainActor
+final class ActionBar {
+    let model = ActionBarModel()
+    private let panel: NSPanel
+    private let speech: SpeechController
+    private var watchTimer: Timer?
+    private var awaySince: Date?
+
+    init(speech: SpeechController) {
+        self.speech = speech
+        panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                        backing: .buffered, defer: true)
+        panel.level = .statusBar
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+
+        let view = ActionBarView(model: model, speech: speech,
+                                 onSpeak: { [weak self] in self?.speak() },
+                                 onStop: { [weak self] in self?.speech.stop() },
+                                 onResize: { [weak self] in self?.fitToContent() })
+        panel.contentView = FirstClickHostingView(rootView: view)
+    }
+
+    var isVisible: Bool { panel.isVisible }
+    var currentText: String? { isVisible ? model.selection?.text : nil }
+
+    func show(_ selection: CapturedSelection) {
+        model.selection = selection
+        model.showPreview = false
+        fitToContent(anchorAtPointer: true)
+        panel.orderFrontRegardless()
+        startWatchingPointer()
+    }
+
+    func hide() {
+        panel.orderOut(nil)
+        watchTimer?.invalidate()
+        watchTimer = nil
+        awaySince = nil
+    }
+
+    func speak() {
+        guard let text = model.selection?.text else { return }
+        speech.speak(text, filter: model.filter)
+    }
+
+    // MARK: - Layout
+
+    private func fitToContent(anchorAtPointer: Bool = false) {
+        guard let content = panel.contentView else { return }
+        let size = content.fittingSize
+        var origin: CGPoint
+        if anchorAtPointer || !panel.isVisible {
+            let mouse = NSEvent.mouseLocation
+            origin = CGPoint(x: mouse.x + 12, y: mouse.y - size.height - 14)
+            let visible = (NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main)?.visibleFrame ?? .zero
+            if origin.x + size.width > visible.maxX { origin.x = visible.maxX - size.width - 4 }
+            if origin.y < visible.minY { origin.y = mouse.y + 14 }
+        } else {
+            // Keep the top edge in place when the preview opens or closes.
+            origin = CGPoint(x: panel.frame.minX, y: panel.frame.maxY - size.height)
+        }
+        panel.setFrame(CGRect(origin: origin, size: size), display: true)
+    }
+
+    /// Hides the bar once the pointer has been away from both the bar and the highlight for a moment.
+    private func startWatchingPointer() {
+        watchTimer?.invalidate()
+        awaySince = nil
+        watchTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkPointer() }
+        }
+    }
+
+    private func checkPointer() {
+        let mouse = NSEvent.mouseLocation
+        var near = panel.frame.insetBy(dx: -24, dy: -24).contains(mouse)
+        if let b = model.selection?.bounds {
+            near = near || SelectionMonitor.cocoaRect(fromAX: b).insetBy(dx: -12, dy: -12).contains(mouse)
+        }
+        if near { awaySince = nil; return }
+        let since = awaySince ?? Date()
+        awaySince = since
+        let grace: TimeInterval = model.showPreview ? 4 : 1.5
+        if Date().timeIntervalSince(since) > grace { hide() }
+    }
+}
+
+/// Lets the first click on a button act even though the panel never becomes key.
+private final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+private struct ActionBarView: View {
+    @ObservedObject var model: ActionBarModel
+    @ObservedObject var speech: SpeechController
+    let onSpeak: () -> Void
+    let onStop: () -> Void
+    let onResize: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 2) {
+                if speech.isSpeaking {
+                    BarButton(title: "Stop", symbol: "stop.fill", action: onStop)
+                } else {
+                    BarButton(title: "Speak", symbol: "play.fill", action: onSpeak)
+                }
+                Divider().frame(height: 16).padding(.horizontal, 2)
+                BarButton(title: nil, symbol: model.showPreview ? "chevron.up" : "text.alignleft",
+                          help: "Preview what will be spoken") {
+                    model.showPreview.toggle()
+                    DispatchQueue.main.async(execute: onResize)
+                }
+            }
+            .padding(4)
+
+            if model.showPreview {
+                Divider()
+                ScrollView {
+                    Text(model.preview.isEmpty ? "Nothing to speak after filtering." : model.preview)
+                        .font(.system(size: 12))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                }
+                .frame(width: 320, height: 140)
+                if let sel = model.selection {
+                    Text("\(sel.appName) · \(sel.source == .clipboard ? "via ⌘C" : "via Accessibility") · \(model.filter.rawValue) filter")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 6)
+                }
+            }
+        }
+        .fixedSize()
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.separator, lineWidth: 0.5))
+    }
+}
+
+private struct BarButton: View {
+    let title: String?
+    let symbol: String
+    var help: String? = nil
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: symbol).font(.system(size: 11, weight: .semibold))
+                if let title { Text(title).font(.system(size: 12, weight: .medium)) }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(hovering ? Color.primary.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help ?? title ?? "")
+        .accessibilityLabel(title ?? help ?? "")
+    }
+}

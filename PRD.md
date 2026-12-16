@@ -93,7 +93,8 @@ The target TTS model is [gradium/phonon-40m-multilingual](https://huggingface.co
 
 | ID | Requirement |
 |---|---|
-| F3.1 | Use Phonon 40m multilingual through the `ptts` runtime, in process via its Swift package. If that isn't usable, run the bundled `ptts` binary as a child process with streamed PCM output. |
+| F3.1 | Use Phonon 40m multilingual through the `ptts` runtime. **v0.1:** the prebuilt `ptts` 0.9.0 binary (checksum-pinned, bundled in the app) runs once per sentence with the q8 GGUF weights and writes WAV to a pipe: ~0.3 s per sentence on an M2, model load included, offline (`HF_HUB_OFFLINE=1`). **Later:** the Swift package on the Neural Engine, which needs a Core ML export of the 40m model (requires a Rust toolchain). |
+| F3.1a | Smart filter keeps a few symbols that change what a number means: `%` after a digit, currency before a digit, `.`/`,` inside numbers, apostrophes inside words, `&` → "and", digit–digit dash → "to". Strict mode keeps none. |
 | F3.2 | Load the model once at launch and keep it warm (~100 MB of memory with q8 weights). |
 | F3.3 | Stream audio chunks to `AVAudioEngine` so playback starts before synthesis ends. |
 | F3.4 | Split long text into sentences and synthesize them in a queue; Stop cancels the queue at once. |
@@ -190,9 +191,9 @@ Data flow: pointer dwell → AX read → selection → action bar → (SmartFilt
 | Milestone | Scope | Done when |
 |---|---|---|
 | M0 Spike | Done: model downloaded and benchmarked on M2 | §4 table filled |
-| M1 Skeleton | Menu bar app, permission onboarding, hotkey reads selection | Selection from Safari, Notes, VS Code printed in a debug panel |
-| M2 Hover | Dwell detection, bounds check, action bar | S1 passes in 5 test apps |
-| M3 Speech | SmartFilter + PhononEngine + streaming player + fallback | S2, S3 pass; filter tests green |
+| M1 Skeleton | Menu bar app, permission onboarding, hotkey reads selection | Built (2026-12-16); validated first with SelectionProbe |
+| M2 Hover | Dwell detection, bounds check, action bar | Built; awaiting hands-on test |
+| M3 Speech | SmartFilter + PhononEngine + player + fallback | Built; 44 checks pass; first audio ~0.3 s on M2 |
 | M4 Notes | NoteStore, sidebar, search, export | S4, S6 pass |
 | M5 Gemini | Keychain, client, streaming panel, save to note | S5 passes |
 | M6 Release | Settings polish, signing, notarization, DMG, README | v0.1.0 tagged on GitHub |

@@ -1,0 +1,151 @@
+import AppKit
+import ApplicationServices
+
+/// Watches the pointer and keyboard, and reports selections worth offering actions for.
+///
+/// Triggers: resting on a highlight (hover), finishing a highlight (mouse-up after a drag or
+/// double/triple click, retried because Chromium and PDF views update their AX data late),
+/// and the global hotkey (AX first, then the ⌘C fallback for apps like Zed).
+final class SelectionMonitor {
+    enum Trigger { case hover, mouseUp, hotkey }
+
+    var onSelection: ((CapturedSelection, Trigger) -> Void)?
+    var onPointerDown: (() -> Void)?
+    var onEscape: (() -> Void)?
+
+    var hoverEnabled = true
+    var dwell: TimeInterval = 0.35
+
+    private let reader = SelectionReader()
+    private let clipboard = ClipboardReader()
+    private var monitors: [Any] = []
+    private var hotKey: HotKey?
+    private var dwellWork: DispatchWorkItem?
+    private var lastHoverPoint = CGPoint(x: -1, y: -1)
+    private var mouseDownPoint = CGPoint.zero
+    private var dragged = false
+    private var mouseUpGeneration = 0
+    private let mouseUpDelays: [TimeInterval] = [0.08, 0.3, 0.8]
+
+    func start() {
+        hotKey = HotKey { [weak self] in self?.readForHotkey() }
+
+        add(.mouseMoved) { [weak self] _ in self?.scheduleHover() }
+        add(.leftMouseDown) { [weak self] _ in
+            guard let self else { return }
+            self.mouseDownPoint = NSEvent.mouseLocation
+            self.dragged = false
+            self.dwellWork?.cancel()
+            self.onPointerDown?()
+        }
+        add(.leftMouseDragged) { [weak self] _ in
+            guard let self else { return }
+            let p = NSEvent.mouseLocation
+            if hypot(p.x - self.mouseDownPoint.x, p.y - self.mouseDownPoint.y) > 4 { self.dragged = true }
+        }
+        add(.leftMouseUp) { [weak self] event in
+            guard let self, self.dragged || event.clickCount >= 2 else { return }
+            self.mouseUpGeneration += 1
+            self.readAfterMouseUp(at: Self.pointerAX(), attempt: 0, generation: self.mouseUpGeneration)
+        }
+        add(.keyDown) { [weak self] event in
+            if event.keyCode == 53 { self?.onEscape?() } // Esc
+        }
+
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(appActivated(_:)),
+            name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        if let front = NSWorkspace.shared.frontmostApplication { reader.enableWebAccessibility(for: front) }
+    }
+
+    /// Reads the current selection on demand (menu item), with the ⌘C fallback.
+    func readNow() { readForHotkey() }
+
+    // MARK: - Triggers
+
+    private func scheduleHover() {
+        guard hoverEnabled else { return }
+        dwellWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.readForHover() }
+        dwellWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + dwell, execute: work)
+    }
+
+    private func readForHover() {
+        guard AXIsProcessTrusted() else { return }
+        let point = Self.pointerAX()
+        guard hypot(point.x - lastHoverPoint.x, point.y - lastHoverPoint.y) > 2 else { return }
+        lastHoverPoint = point
+        // Only when the pointer is on the highlight itself.
+        guard case .selection(let sel) = reader.read(at: point, restoreTables: false),
+              let bounds = sel.bounds, bounds.insetBy(dx: -6, dy: -6).contains(point) else { return }
+        // Re-read with table restoration now that we know it's wanted.
+        if case .selection(let full) = reader.read(at: point, restoreTables: true) {
+            onSelection?(full, .hover)
+        }
+    }
+
+    private func readAfterMouseUp(at point: CGPoint, attempt: Int, generation: Int) {
+        guard AXIsProcessTrusted() else { return }
+        let delay = attempt == 0 ? mouseUpDelays[0] : mouseUpDelays[attempt] - mouseUpDelays[attempt - 1]
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, generation == self.mouseUpGeneration else { return } // a newer selection started
+            switch self.reader.read(at: point, restoreTables: true) {
+            case .selection(let sel):
+                self.onSelection?(sel, .mouseUp)
+            case .secure:
+                return
+            case .nothing:
+                if attempt + 1 < self.mouseUpDelays.count {
+                    self.readAfterMouseUp(at: point, attempt: attempt + 1, generation: generation)
+                }
+            }
+        }
+    }
+
+    private func readForHotkey() {
+        guard AXIsProcessTrusted() else { return }
+        switch reader.read(at: Self.pointerAX(), restoreTables: true) {
+        case .selection(let sel):
+            onSelection?(sel, .hotkey)
+        case .secure:
+            return
+        case .nothing:
+            let app = NSWorkspace.shared.frontmostApplication
+            Task { @MainActor in
+                guard let text = await self.clipboard.read(),
+                      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                self.onSelection?(CapturedSelection(
+                    text: text, bounds: nil,
+                    appName: app?.localizedName ?? "Unknown app",
+                    bundleID: app?.bundleIdentifier,
+                    pid: app?.processIdentifier ?? 0,
+                    windowTitle: nil, source: .clipboard), .hotkey)
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func add(_ mask: NSEvent.EventTypeMask, _ handler: @escaping (NSEvent) -> Void) {
+        if let m = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: handler) { monitors.append(m) }
+    }
+
+    @objc private func appActivated(_ note: Notification) {
+        guard AXIsProcessTrusted(),
+              let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+        reader.enableWebAccessibility(for: app)
+    }
+
+    /// Pointer in AX coordinates (top-left origin of the primary screen).
+    static func pointerAX() -> CGPoint {
+        let m = NSEvent.mouseLocation
+        return CGPoint(x: m.x, y: (NSScreen.screens.first?.frame.height ?? 0) - m.y)
+    }
+
+    /// Converts an AX rectangle to Cocoa screen coordinates (bottom-left origin).
+    static func cocoaRect(fromAX r: CGRect) -> CGRect {
+        let h = NSScreen.screens.first?.frame.height ?? 0
+        return CGRect(x: r.minX, y: h - r.maxY, width: r.width, height: r.height)
+    }
+}
