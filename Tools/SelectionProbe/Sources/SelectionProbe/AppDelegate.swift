@@ -108,7 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         lastProbePoint = point
 
-        var result = reader.read(at: point)
+        var result = reader.read(at: point, restoreTables: trigger != .hover)
         result.trigger = trigger
         result.attempt = attempt
 
@@ -133,6 +133,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.probe(.mouseUp, at: point, attempt: attempt + 1)
                 }
                 return
+            }
+            if !result.found, !result.secure {
+                // Apps like Zed draw their own text and share nothing through Accessibility.
+                result.note = "\(result.appName) shares no selection via Accessibility. Press ⌥⌘R to copy it instead."
             }
             lastHoverKey = nil
             stats.record(result)

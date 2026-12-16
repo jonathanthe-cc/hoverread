@@ -75,6 +75,10 @@ The target TTS model is [gradium/phonon-40m-multilingual](https://huggingface.co
 | F1.6 | A global hotkey (default ⌥⌘R) acts on the current selection without hovering. |
 | F1.7 | Never show the action bar in secure text fields or password managers; keep a user-editable app blocklist. |
 | F1.8 | Selection text is held only in memory until the user acts on it. |
+| F1.9 | Read again at 0.3 s and 0.8 s after mouse-up if the first read finds nothing; Chromium-based apps and PDF views build their AX data lazily (found with SelectionProbe). |
+| F1.10 | Climb up to 80 levels from the element under the pointer (deep web pages such as chat apps), stopping at the web area. |
+| F1.11 | **Tables:** browsers return table selections with cells glued together. The reader finds the table(s) under the selection, reads their cells and inserts a tab between cells and a newline between rows (`TableBreaks`, unit-tested). The ⌘C fallback already returns this format. |
+| F1.12 | Apps that share no text through AX (e.g. **Zed**, which draws its own UI) get the hotkey + ⌘C path; the action bar tells the user to press the hotkey instead of failing silently. |
 
 ### 5.2 Action bar and menu bar (F2)
 
@@ -104,7 +108,7 @@ The filter turns raw selected text into clean, speakable text. It runs before TT
 
 **Rules, in order**
 1. **Normalize** Unicode (NFKC), unify line endings, and remove zero-width and control characters.
-2. **Tables**: detect Markdown or ASCII tables (lines starting/ending with `|`, separator rows like `|---|:--:|`, box-drawing characters `│ ─ ┼ ┌ ┐`). Drop separator rows. Split each row on the pipes and read its cells joined with a pause (`, `), one row per sentence.
+2. **Tables**: tab-separated rows from the reader (F1.11) become `cell, cell.` per row. Also detect Markdown or ASCII tables (lines starting/ending with `|`, separator rows like `|---|:--:|`, box-drawing characters `│ ─ ┼ ┌ ┐`). Drop separator rows. Split each row on the pipes and read its cells joined with a pause (`, `), one row per sentence.
 3. **Markup**: remove Markdown emphasis and heading markers (`* _ # > ~ \``), keep link text and drop URLs, and drop HTML tags.
 4. **Code and noise**: collapse runs of symbols (`====`, `-----`, `•••`, `→`), list bullets and numbering prefixes like `1.` or `a)`.
 5. **Alphanumeric-only consumption**: keep tokens made of Unicode letters and digits (so `é`, `ü`, `ñ` survive). Everything else is dropped, except that `. , ? ! ; :` become pause markers so speech keeps a natural rhythm.

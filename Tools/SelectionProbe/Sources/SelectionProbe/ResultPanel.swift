@@ -69,9 +69,9 @@ private struct ResultView: View {
                 .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
 
             if let text = result.text, !text.isEmpty {
-                Text(String(text.prefix(280)))
+                Text(String(text.prefix(400)).replacingOccurrences(of: "\t", with: "  ·  "))
                     .font(.system(size: 12))
-                    .lineLimit(4)
+                    .lineLimit(7)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 Text(result.note ?? "No selection found").font(.system(size: 12)).italic()
@@ -84,6 +84,7 @@ private struct ResultView: View {
                 row("Pointer inside", result.pointerInside.map { $0 ? "yes" : "no" } ?? "can't tell")
                 row("Time", String(format: "%.1f ms", result.elapsedMs))
                 if result.trigger == .mouseUp { row("Tries", "\(result.attempt + 1)") }
+                if let table = result.tableNote { row("Table", table) }
             }
             .font(.system(size: 11, design: .monospaced))
         }

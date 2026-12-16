@@ -28,10 +28,16 @@ struct ProbeResult {
     var secure = false
     var elapsedMs: Double = 0
     var note: String?
+    /// Set when table cell breaks were restored, e.g. "3 rows, 9 cells".
+    var tableNote: String?
     /// Retry number for mouse-up reads (0 = first try).
     var attempt = 0
     /// Element roles and AX error codes seen during the read. Never contains selected text.
     var diagnostics: [String] = []
 
     var found: Bool { !(text ?? "").isEmpty }
+}
+
+extension Array {
+    var nilIfEmpty: Self? { isEmpty ? nil : self }
 }

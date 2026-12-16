@@ -17,7 +17,8 @@ final class AXSelectionReader {
     }
 
     /// `point` uses AX coordinates: top-left origin of the primary screen.
-    func read(at point: CGPoint) -> ProbeResult {
+    func read(at point: CGPoint, restoreTables: Bool = true) -> ProbeResult {
+        self.restoreTables = restoreTables
         trace = []
         var result = readSelection(at: point)
         result.diagnostics = trace
@@ -83,6 +84,10 @@ final class AXSelectionReader {
             }
         }
 
+        if restoreTables, result.found, let text = result.text {
+            restoreTableBreaks(in: text, hit: element, bounds: result.bounds, result: &result)
+        }
+
         if result.found, let b = result.bounds {
             result.pointerInside = b.insetBy(dx: -6, dy: -6).contains(point)
         }
@@ -104,6 +109,96 @@ final class AXSelectionReader {
         ]
         if manual != .success, let id = app.bundleIdentifier, chromeFamily.contains(id) {
             AXUIElementSetAttributeValue(el, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        }
+    }
+
+    // MARK: - Tables
+
+    private let tableRoles: Set<String> = ["AXTable", "AXGrid"]
+    private var restoreTables = true
+
+    /// If the selection touches table(s), put tabs between cells and newlines between rows.
+    private func restoreTableBreaks(in text: String, hit: AXUIElement, bounds: CGRect?, result: inout ProbeResult) {
+        let start = CFAbsoluteTimeGetCurrent()
+        let tables = findTables(near: hit, selectionBounds: bounds)
+        guard !tables.isEmpty else { return }
+
+        var cells: [TableCell] = []
+        var rowID = 0
+        for table in tables {
+            let rows = elements(table, kAXRowsAttribute).nilIfEmpty
+                ?? elements(table, kAXChildrenAttribute).filter { string($0, kAXRoleAttribute) == (kAXRowRole as String) }
+            for row in rows {
+                for cell in elements(row, kAXChildrenAttribute) where cells.count < 3000 {
+                    cells.append(TableCell(text: visibleText(of: cell, depth: 0), row: rowID))
+                }
+                rowID += 1
+            }
+        }
+
+        let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
+        if let restored = TableBreaks.insert(into: text, cells: cells) {
+            result.text = restored.text
+            result.tableNote = "\(restored.rows) rows, \(restored.cells) cells"
+            trace.append(String(format: "table: %d table(s), %d cells read; matched %d rows × %d cells in %.0f ms",
+                                tables.count, cells.count, restored.rows, restored.cells, ms))
+        } else {
+            trace.append(String(format: "table: %d table(s), %d cells read, but none matched the selection (%.0f ms)",
+                                tables.count, cells.count, ms))
+        }
+    }
+
+    /// Tables that contain the pointer, plus tables on the page that overlap the selection.
+    private func findTables(near hit: AXUIElement, selectionBounds: CGRect?) -> [AXUIElement] {
+        var tables: [AXUIElement] = []
+        var webArea: AXUIElement?
+        var current: AXUIElement? = hit
+        for _ in 0..<maxDepth {
+            guard let el = current else { break }
+            let role = string(el, kAXRoleAttribute) ?? ""
+            if tableRoles.contains(role) { tables.append(el) }
+            if role == "AXWebArea" { webArea = el; break }
+            current = axElement(el, kAXParentAttribute)
+        }
+
+        // Breadth-first search, skipping subtrees that lie outside the selection's rectangle.
+        if let webArea, let area = selectionBounds?.insetBy(dx: -4, dy: -4) {
+            var queue = elements(webArea, kAXChildrenAttribute)
+            var visited = 0
+            while !queue.isEmpty, visited < 1500 {
+                let el = queue.removeFirst()
+                visited += 1
+                if let frame = copy(el, "AXFrame").flatMap(rect), !frame.intersects(area) { continue }
+                if tableRoles.contains(string(el, kAXRoleAttribute) ?? "") {
+                    if !tables.contains(where: { CFEqual($0, el) }) { tables.append(el) }
+                    continue
+                }
+                queue.append(contentsOf: elements(el, kAXChildrenAttribute))
+            }
+        }
+
+        // Document order: top to bottom, then left to right.
+        return tables.sorted {
+            let a = copy($0, "AXFrame").flatMap(rect) ?? .zero
+            let b = copy($1, "AXFrame").flatMap(rect) ?? .zero
+            return a.minY != b.minY ? a.minY < b.minY : a.minX < b.minX
+        }
+    }
+
+    /// The text a cell shows: its static-text descendants joined together.
+    private func visibleText(of el: AXUIElement, depth: Int) -> String {
+        let role = string(el, kAXRoleAttribute) ?? ""
+        if role == (kAXStaticTextRole as String) { return string(el, kAXValueAttribute) ?? "" }
+        guard depth < 8 else { return "" }
+        let children = elements(el, kAXChildrenAttribute)
+        if children.isEmpty { return string(el, kAXValueAttribute) ?? string(el, kAXTitleAttribute) ?? "" }
+        return children.map { visibleText(of: $0, depth: depth + 1) }.joined(separator: " ")
+    }
+
+    private func elements(_ el: AXUIElement, _ name: String) -> [AXUIElement] {
+        guard let v = copy(el, name), CFGetTypeID(v) == CFArrayGetTypeID() else { return [] }
+        return (v as! [AnyObject]).compactMap { item in
+            CFGetTypeID(item) == AXUIElementGetTypeID() ? (item as! AXUIElement) : nil
         }
     }
 
