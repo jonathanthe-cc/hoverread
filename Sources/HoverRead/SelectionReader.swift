@@ -18,6 +18,8 @@ struct CapturedSelection {
     var label: String? = nil
     /// A longer note, e.g. what an article read left out ("Skipped navigation, comments, ads").
     var detail: String? = nil
+    /// Where the text is on screen, for the reading marker. Nil when unknown (clipboard, PDF pages).
+    var locator: TextLocator? = nil
 }
 
 /// Reads the selected text under a screen point through the Accessibility API.
@@ -59,8 +61,8 @@ final class SelectionReader {
                 found = searchUp(from: focused)
             }
         }
-        guard let (text, bounds) = found, !text.isEmpty else { return .nothing }
-        return capture(text, bounds: bounds, element: element, pid: pid, restoreTables: restoreTables)
+        guard let (text, bounds, locator) = found, !text.isEmpty else { return .nothing }
+        return capture(text, bounds: bounds, element: element, pid: pid, restoreTables: restoreTables, locator: locator)
     }
 
     /// The selection in the frontmost app's focused element, wherever the pointer is (for Select All).
@@ -73,13 +75,13 @@ final class SelectionReader {
         AXUIElementSetMessagingTimeout(app, 0.6)
         guard let focused = axElement(app, kAXFocusedUIElementAttribute) else { return .nothing }
         if isSecure(focused) { return .secure }
-        guard let (text, bounds) = searchUp(from: focused), !text.isEmpty else { return .nothing }
+        guard let (text, bounds, locator) = searchUp(from: focused), !text.isEmpty else { return .nothing }
         if articleOnWeb, !editableRoles.contains(string(focused, kAXRoleAttribute) ?? ""),
            let web = outermostWebArea(from: focused),
            case .selection(let article) = readArticle(web, pid: pid, sectionAt: nil) {
             return .selection(article)
         }
-        return capture(text, bounds: bounds, element: focused, pid: pid, restoreTables: restoreTables)
+        return capture(text, bounds: bounds, element: focused, pid: pid, restoreTables: restoreTables, locator: locator)
     }
 
     private let editableRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
@@ -88,7 +90,8 @@ final class SelectionReader {
     /// where matching every cell against the text would be slow.
     private let maxTableRestoreLength = 20_000
 
-    private func capture(_ rawText: String, bounds: CGRect?, element: AXUIElement, pid: pid_t, restoreTables: Bool, label: String? = nil) -> Outcome {
+    private func capture(_ rawText: String, bounds: CGRect?, element: AXUIElement, pid: pid_t, restoreTables: Bool,
+                         label: String? = nil, locator: TextLocator? = nil) -> Outcome {
         var text = rawText
         if restoreTables, text.count <= maxTableRestoreLength,
            let restored = restoreTableBreaks(in: text, hit: element, bounds: bounds) {
@@ -104,7 +107,8 @@ final class SelectionReader {
             pid: pid,
             windowTitle: window.flatMap { string($0, kAXTitleAttribute) },
             source: .accessibility,
-            label: label))
+            label: label,
+            locator: locator))
     }
 
     /// Asks Chromium/Electron apps (Chrome, Helium, VS Code, Slack…) to build their accessibility tree.
@@ -159,8 +163,8 @@ final class SelectionReader {
             }
         }
         // 4. The visible text of the text view or web page under the pointer.
-        if let h = hit ?? window, let (text, frame) = visibleText(near: h), !text.isEmpty {
-            return capture(text, bounds: frame, element: h, pid: pid, restoreTables: false, label: "Visible text")
+        if let h = hit ?? window, let (text, frame, locator) = visibleText(near: h), !text.isEmpty {
+            return capture(text, bounds: frame, element: h, pid: pid, restoreTables: false, label: "Visible text", locator: locator)
         }
         return .nothing
     }
@@ -221,17 +225,21 @@ final class SelectionReader {
     }
 
     /// Text views: the visible character range. Web pages: static text inside the visible area.
-    private func visibleText(near start: AXUIElement) -> (String, CGRect?)? {
+    private func visibleText(near start: AXUIElement) -> (String, CGRect?, TextLocator?)? {
         var current: AXUIElement? = start
         for _ in 0..<maxDepth {
             guard let el = current else { break }
             if let rangeValue = copy(el, kAXVisibleCharacterRangeAttribute),
                let text = copyParam(el, kAXStringForRangeParameterizedAttribute, rangeValue) as? String, !text.isEmpty {
-                return (text, frame(el))
+                var range = CFRange()
+                let base = CFGetTypeID(rangeValue) == AXValueGetTypeID() && AXValueGetValue(rangeValue as! AXValue, .cfRange, &range) ? range.location : 0
+                return (text, frame(el), TextLocator(.textRange(el, base: base, text: text), container: el))
             }
             if string(el, kAXRoleAttribute) == "AXWebArea" {
                 let visible = visibleArea(of: el)
-                return (staticText(in: el, within: visible), visible)
+                var pieces: [(AXUIElement, String)] = []
+                let text = staticText(in: el, within: visible, pieces: &pieces)
+                return (text, visible, TextLocator(.pieces(pieces), container: el))
             }
             current = axElement(el, kAXParentAttribute)
         }
@@ -249,7 +257,13 @@ final class SelectionReader {
     /// Static text under `root`, in reading order, optionally only what lies inside `area`.
     /// A new line starts when the next piece of text sits lower on screen.
     private func staticText(in root: AXUIElement, within area: CGRect? = nil) -> String {
+        var ignored: [(AXUIElement, String)] = []
+        return staticText(in: root, within: area, pieces: &ignored)
+    }
+
+    private func staticText(in root: AXUIElement, within area: CGRect?, pieces: inout [(AXUIElement, String)]) -> String {
         var out = ""
+        var collected: [(AXUIElement, String)] = []
         var lastFrame: CGRect?
         var visited = 0
         func walk(_ el: AXUIElement, _ depth: Int) {
@@ -264,12 +278,14 @@ final class SelectionReader {
                     if let f, let last = lastFrame, f.minY >= last.maxY - 2 { out += "\n" } else { out += " " }
                 }
                 out += piece
+                collected.append((el, piece))
                 if let f { lastFrame = f }
                 return
             }
             for child in elements(el, kAXChildrenAttribute) { walk(child, depth + 1) }
         }
         walk(root, 0)
+        pieces = collected
         return out
     }
 
@@ -277,12 +293,14 @@ final class SelectionReader {
 
     /// The article of a web page, or the section whose heading is above screen y `sectionAt`.
     func readArticle(_ webArea: AXUIElement, pid: pid_t, sectionAt y: CGFloat?) -> Outcome {
-        let page = snapshot(webArea)
+        var texts: [(AXUIElement, String)] = []
+        let page = snapshot(webArea, texts: &texts)
         guard let article = ArticleExtractor.extract(page, sectionAt: y), article.words >= 20 else { return .nothing }
         let label = article.section.map { "Section · \($0)" } ?? "Article · \(article.words.formatted()) words"
         guard case .selection(var sel) = capture(article.text, bounds: visibleArea(of: webArea), element: webArea,
                                                   pid: pid, restoreTables: false, label: label) else { return .nothing }
         sel.detail = article.skippedSummary
+        sel.locator = TextLocator(.pieces(article.sourceRefs.filter { texts.indices.contains($0) }.map { texts[$0] }), container: webArea)
         return .selection(sel)
     }
 
@@ -361,6 +379,15 @@ final class SelectionReader {
     /// Copies the page's tree, one IPC call per node. Navigation, sidebars, embedded frames and
     /// controls are cut off without visiting their insides. Bounded by node count and time.
     func snapshot(_ webArea: AXUIElement, nodeLimit: Int = 30_000, seconds: TimeInterval = 4) -> WebNode {
+        var ignored: [(AXUIElement, String)] = []
+        return snapshot(webArea, texts: &ignored, nodeLimit: nodeLimit, seconds: seconds)
+    }
+
+    /// `texts` receives every static text element copied; `WebNode.ref` indexes into it.
+    func snapshot(_ webArea: AXUIElement, texts: inout [(AXUIElement, String)], nodeLimit: Int = 30_000,
+                  seconds: TimeInterval = 4) -> WebNode {
+        var collected: [(AXUIElement, String)] = []
+        defer { texts = collected }
         let deadline = Date().addingTimeInterval(seconds)
         var count = 0
         func node(_ el: AXUIElement, depth: Int, inside: Bool, isRoot: Bool) -> WebNode? {
@@ -376,7 +403,12 @@ final class SelectionReader {
             n.frame = rect(values[8])
             if !isRoot, n.role == "AXWebArea" { return .skipped(.embeds) }
             if let reason = WebBoilerplate.structural(n, insideContent: inside) { return .skipped(reason) }
-            if n.role == "AXStaticText" || n.role == "AXImage" { return n }
+            if n.role == "AXStaticText" {
+                n.ref = collected.count
+                collected.append((el, n.value))
+                return n
+            }
+            if n.role == "AXImage" { return n }
             if WebBoilerplate.controlRoles.contains(n.role), !(n.role == "AXButton" && n.roleDescription == "disclosure triangle"),
                n.role != "AXDisclosureTriangle" { return n }
             if n.role == "AXTable" { n.hasColumnHeaders = !elements(el, "AXColumnHeaderUIElements").isEmpty }
@@ -406,7 +438,7 @@ final class SelectionReader {
 
     // MARK: - Selection lookup
 
-    private func searchUp(from start: AXUIElement) -> (String, CGRect?)? {
+    private func searchUp(from start: AXUIElement) -> (String, CGRect?, TextLocator?)? {
         var current: AXUIElement? = start
         var depth = 0
         while let el = current, depth < maxDepth {
@@ -419,18 +451,28 @@ final class SelectionReader {
         return nil
     }
 
-    private func selection(in el: AXUIElement) -> (String, CGRect?)? {
+    /// The selected text in `el`, its bounds, and how to find parts of it on screen later.
+    private func selection(in el: AXUIElement) -> (String, CGRect?, TextLocator?)? {
         if let text = string(el, kAXSelectedTextAttribute), !text.isEmpty {
+            let isWebArea = string(el, kAXRoleAttribute) == "AXWebArea"
             var bounds: CGRect?
-            if let range = copy(el, kAXSelectedTextRangeAttribute), CFGetTypeID(range) == AXValueGetTypeID(),
-               let value = copyParam(el, kAXBoundsForRangeParameterizedAttribute, range) {
-                bounds = rect(value)
+            var locator: TextLocator?
+            if let range = copy(el, kAXSelectedTextRangeAttribute), CFGetTypeID(range) == AXValueGetTypeID() {
+                if let value = copyParam(el, kAXBoundsForRangeParameterizedAttribute, range) { bounds = rect(value) }
+                var r = CFRange()
+                if !isWebArea, AXValueGetValue(range as! AXValue, .cfRange, &r) {
+                    locator = TextLocator(.textRange(el, base: r.location, text: text), container: el)
+                }
             }
-            return (text, bounds)
+            if isWebArea, let bounds { locator = TextLocator(.webSelection(webArea: el, bounds: bounds), container: el) }
+            return (text, bounds, locator)
         }
         if let markers = copy(el, "AXSelectedTextMarkerRange"),
            let text = copyParam(el, "AXStringForTextMarkerRange", markers) as? String, !text.isEmpty {
-            return (text, copyParam(el, "AXBoundsForTextMarkerRange", markers).flatMap(rect))
+            let bounds = copyParam(el, "AXBoundsForTextMarkerRange", markers).flatMap(rect)
+            // Web selections: the page's text nodes under the selection, collected when reading starts.
+            let locator = bounds.map { TextLocator(.webSelection(webArea: el, bounds: $0), container: el) }
+            return (text, bounds, locator)
         }
         return nil
     }

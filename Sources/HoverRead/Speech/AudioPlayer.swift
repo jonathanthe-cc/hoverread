@@ -13,11 +13,19 @@ final class AudioPlayer {
     private(set) var pendingChunks = 0
     private(set) var pendingSeconds: Double = 0
 
+    /// Where each tagged buffer sits on the player's sample clock, which starts at 0 on `play()`.
+    private var timeline: [(tag: Int, start: AVAudioFramePosition, frames: AVAudioFramePosition)] = []
+    private var scheduledEnd: AVAudioFramePosition = 0
+
     init() {
         engine.attach(node)
     }
 
-    func enqueue(_ audio: PCMAudio) {
+    /// Silences output while keeping the playback clock running (dev checks).
+    var muted = false { didSet { engine.mainMixerNode.outputVolume = muted ? 0 : 1 } }
+
+    /// `tag` names the buffer for `position()` (the speech chunk it holds); silence has none.
+    func enqueue(_ audio: PCMAudio, tag: Int? = nil) {
         guard !audio.samples.isEmpty else { return }
         do { try prepare(rate: audio.sampleRate) } catch {
             NSLog("HoverRead: audio engine failed to start: \(error)")
@@ -28,6 +36,15 @@ final class AudioPlayer {
         buffer.frameLength = buffer.frameCapacity
         audio.samples.withUnsafeBufferPointer { src in
             buffer.floatChannelData![0].update(from: src.baseAddress!, count: audio.samples.count)
+        }
+
+        // A buffer scheduled while nothing is queued plays at once; otherwise after the last one.
+        let frames = AVAudioFramePosition(buffer.frameLength)
+        let start = node.isPlaying ? max(scheduledEnd, currentFrame() ?? scheduledEnd) : scheduledEnd
+        scheduledEnd = start + frames
+        if let tag {
+            timeline.append((tag, start, frames))
+            if timeline.count > 64 { timeline.removeFirst(timeline.count - 64) }
         }
 
         let gen = generation
@@ -45,16 +62,34 @@ final class AudioPlayer {
         if !node.isPlaying { node.play() }
     }
 
+    /// The tagged buffer playing now, how far into it, and its length, in seconds.
+    func position() -> (tag: Int, offset: Double, duration: Double)? {
+        guard node.isPlaying, let now = currentFrame(), let rate = format?.sampleRate else { return nil }
+        guard let entry = timeline.last(where: { $0.start <= now }), now < entry.start + entry.frames else { return nil }
+        return (entry.tag, Double(now - entry.start) / rate, Double(entry.frames) / rate)
+    }
+
+    private func currentFrame() -> AVAudioFramePosition? {
+        guard let renderTime = node.lastRenderTime, let time = node.playerTime(forNodeTime: renderTime) else { return nil }
+        return time.sampleTime
+    }
+
+    private func resetClock() {
+        timeline = []
+        scheduledEnd = 0
+    }
+
     func stop() {
         generation += 1 // ignore callbacks from what was scheduled before
         node.stop()
+        resetClock()
         pendingChunks = 0
         pendingSeconds = 0
         if engine.isRunning { engine.pause() }
     }
 
     func pauseEngineIfIdle() {
-        if pendingChunks == 0, engine.isRunning { node.stop(); engine.pause() }
+        if pendingChunks == 0, engine.isRunning { node.stop(); engine.pause(); resetClock() }
     }
 
     private func prepare(rate: Double) throws {

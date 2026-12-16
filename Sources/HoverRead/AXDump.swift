@@ -110,4 +110,89 @@ enum AXDump {
         walk(web, 0)
         try? out.write(toFile: path, atomically: true, encoding: .utf8)
     }
+
+    /// `--probe-text <pid> <file> [--enhanced]`: which ways of getting the screen bounds of part of a
+    /// web text node work in this browser (plain ranges, text markers by index).
+    static func probeText(pid: pid_t, to path: String) {
+        var out = ""
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 2.0)
+        AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        if CommandLine.arguments.contains("--enhanced") {
+            AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        }
+        Thread.sleep(forTimeInterval: 1.5)
+        func attr(_ el: AXUIElement, _ name: String) -> CFTypeRef? {
+            var v: CFTypeRef?
+            return AXUIElementCopyAttributeValue(el, name as CFString, &v) == .success ? v : nil
+        }
+        func param(_ el: AXUIElement, _ name: String, _ p: CFTypeRef) -> (AXError, CFTypeRef?) {
+            var v: CFTypeRef?
+            let e = AXUIElementCopyParameterizedAttributeValue(el, name as CFString, p, &v)
+            return (e, v)
+        }
+        func rectString(_ v: CFTypeRef?) -> String {
+            guard let v, CFGetTypeID(v) == AXValueGetTypeID() else { return "no rect" }
+            var r = CGRect.zero
+            AXValueGetValue(v as! AXValue, .cgRect, &r)
+            return String(format: "[%.0f,%.0f %.0fx%.0f]", r.minX, r.minY, r.width, r.height)
+        }
+        func kids(_ el: AXUIElement) -> [AXUIElement] { attr(el, kAXChildrenAttribute) as? [AXUIElement] ?? [] }
+        var queue: [AXUIElement] = (attr(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+        var web: AXUIElement?
+        while !queue.isEmpty {
+            let el = queue.removeFirst()
+            if attr(el, kAXRoleAttribute) as? String == "AXWebArea" { web = el; break }
+            queue += kids(el)
+        }
+        guard let web else { try? "no web area\n".write(toFile: path, atomically: true, encoding: .utf8); return }
+        var params: CFArray?
+        AXUIElementCopyParameterizedAttributeNames(web, &params)
+        out += "webarea params: \((params as? [String] ?? []).joined(separator: ","))\n"
+        // Long static texts in document order.
+        var texts: [AXUIElement] = []
+        var stack = [web]
+        while let el = stack.popLast(), texts.count < 3 {
+            if attr(el, kAXRoleAttribute) as? String == "AXStaticText" {
+                if let v = attr(el, kAXValueAttribute) as? String, v.count > 60 { texts.append(el) }
+                continue
+            }
+            stack += kids(el).reversed()
+        }
+        for t in texts {
+            let value = attr(t, kAXValueAttribute) as? String ?? ""
+            var tp: CFArray?
+            AXUIElementCopyParameterizedAttributeNames(t, &tp)
+            out += "\nstatic text (\(value.count) chars) frame \(rectString(attr(t, "AXFrame")))\n params: \((tp as? [String] ?? []).joined(separator: ","))\n"
+            var range = CFRange(location: 10, length: 20)
+            let rv = AXValueCreate(.cfRange, &range)!
+            let (e1, b1) = param(t, kAXBoundsForRangeParameterizedAttribute, rv)
+            out += " BoundsForRange(10,20) on text: \(e1.rawValue) \(rectString(b1))\n"
+            let (e2, s2) = param(t, kAXStringForRangeParameterizedAttribute, rv)
+            let units = Array(value.utf16)
+            let expected = String(decoding: units[10..<min(30, units.count)], as: UTF16.self)
+            let got = (s2 as? String) ?? "-"
+            out += " StringForRange: \(e2.rawValue) \"\(got)\" expected \"\(expected)\"\n"
+            let (e3, elRange) = param(web, "AXTextMarkerRangeForUIElement", t)
+            out += " TextMarkerRangeForUIElement: \(e3.rawValue)\n"
+            guard let elRange else { continue }
+            let (_, startM) = param(web, "AXStartTextMarkerForTextMarkerRange", elRange)
+            guard let startM else { out += " no start marker\n"; continue }
+            let (e4, idx) = param(web, "AXIndexForTextMarker", startM)
+            out += " IndexForTextMarker: \(e4.rawValue) \(idx.map { "\($0)" } ?? "-")\n"
+            guard let i = (idx as? NSNumber)?.intValue else { continue }
+            let (_, m1) = param(web, "AXTextMarkerForIndex", NSNumber(value: i + 10))
+            let (_, m2) = param(web, "AXTextMarkerForIndex", NSNumber(value: i + 30))
+            guard let m1, let m2 else { out += " TextMarkerForIndex failed\n"; continue }
+            let (_, r) = param(web, "AXTextMarkerRangeForUnorderedTextMarkers", [m1, m2] as CFArray)
+            guard let r else { out += " range from markers failed\n"; continue }
+            let (_, str) = param(web, "AXStringForTextMarkerRange", r)
+            let (_, b) = param(web, "AXBoundsForTextMarkerRange", r)
+            out += " marker range text: \"\(str as? String ?? "-")\" bounds \(rectString(b))\n"
+            var actions: CFArray?
+            AXUIElementCopyActionNames(t, &actions)
+            out += " actions: \((actions as? [String] ?? []).joined(separator: ","))\n"
+        }
+        try? out.write(toFile: path, atomically: true, encoding: .utf8)
+    }
 }

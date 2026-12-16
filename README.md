@@ -20,6 +20,7 @@ Highlight text anywhere, or rest the pointer on a highlight, and a small bar off
 - Text-to-speech with [Phonon 40m multilingual](https://huggingface.co/gradium/phonon-40m-multilingual), fully on device (en, fr, de, es, pt).
 - Smart filter: skips table pipes, markup and symbols; reads only words and numbers.
 - Article reading on web pages: uses the page's accessibility tree (landmarks, headings, DOM classes) to keep the article and skip navigation, sidebars, ads, comments, related posts and cookie banners. The bar says what was skipped.
+- Reading marker: a highlighter follows the sentence being read in the app or web page it came from (scrolling web pages along), and the bar shows the sentence with the current word marked.
 - Structure-aware reading: headings, paragraphs and lists get their own pauses; tables are announced with their columns and each row is read against its headers ("Ana: Age 31, City Lisbon"). Glued words, citation marks and ALL-CAPS lines are repaired, and code blocks are skipped. Menu bar → **Tables** and **Pauses** to adjust.
 - Notes sidebar: a searchable brain-dump of passages you saved.
 - Ask Gemini: the only network feature, using your own API key stored in the Keychain.

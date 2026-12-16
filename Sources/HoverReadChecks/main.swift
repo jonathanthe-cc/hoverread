@@ -294,6 +294,40 @@ let bits = WebNode(role: "AXWebArea", children: [G([H("Page", 1), G([T(longPara)
     ])], sub: "AXLandmarkMain")])
 check("markers, link hints, empty grids, one-column tables", ArticleExtractor.extract(bits)?.text.components(separatedBy: "\n\n").dropFirst(2).joined(separator: " / "),
       "- First point here.\n- Second point here. / Docs on GitHub. / Specification / HTML standard")
+var refCounter = 0
+func numbered(_ n: WebNode) -> WebNode {
+    var n = n
+    if n.role == "AXStaticText" { n.ref = refCounter; refCounter += 1 }
+    n.children = n.children.map(numbered)
+    return n
+}
+let numberedDocs = numbered(docs)
+let kept = ArticleExtractor.extract(numberedDocs)?.sourceRefs ?? []
+check("article keeps refs of what it reads, in order", kept, kept.sorted())
+check("article refs skip dropped parts", kept.count, 4) // h1, two intro texts, "Examples"
+
+// MARK: - Text alignment (reading marker)
+
+func spans(_ source: String, _ spoken: [String]) -> [String?] {
+    var aligner = TextAligner(source: source)
+    let u = Array(source.utf16)
+    return spoken.map { s in aligner.locate(s).map { String(decoding: u[$0], as: UTF16.self) } }
+}
+check("align: plain sentences", spans("The quick brown fox. It jumps over the dog!", ["The quick brown fox.", "It jumps over the dog."]),
+      ["The quick brown fox", "It jumps over the dog"])
+check("align: table announcements and rows", spans("| Name | Age |\n|---|---|\n| Ana | 31 |\n| Bo | 27 |",
+      ["Table, 2 rows.", "Columns: Name, Age.", "Ana: Age 31.", "Bo: Age 27."]),
+      [nil, "Name | Age", "Ana | 31", "Bo | 27"])
+check("align: repaired words", spans("See wordsLikeThis on page12, then stop.", ["See words like this on page 12, then stop."]),
+      ["See wordsLikeThis on page12, then stop"])
+check("align: repeats move forward", spans("the cat. the cat. the dog.", ["the cat.", "the cat.", "the dog."]),
+      ["the cat", "the cat", "the dog"])
+check("align: offsets are UTF-16", spans("Hi 😉 there, friend. Bye now.", ["Hi there, friend.", "Bye now."]),
+      ["Hi 😉 there, friend", "Bye now"])
+check("align: announcement misses", spans("Before.\n```\ncode\n```\nAfter it.", ["Before.", "Code block skipped.", "After it.", "Gone."]),
+      ["Before", "code", "After it", nil])
+check("align: accents and case", spans("CAFÉ crème brûlée", ["Café crème brûlée."]), ["CAFÉ crème brûlée"])
+
 check("aria label advertisement", WebBoilerplate.byName(G([], label: "Advertisement")), .ads)
 
 print("\(passes) passed, \(failures) failed")

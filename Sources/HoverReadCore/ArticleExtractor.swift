@@ -17,6 +17,9 @@ public struct WebNode: Sendable {
     public var frame: CGRect?
     public var hasColumnHeaders: Bool
     public var children: [WebNode]
+    /// For static text: an index into the caller's list of live elements, so the reading
+    /// marker can find the text on screen later. -1 when not tracked.
+    public var ref: Int = -1
 
     public init(role: String, subrole: String = "", roleDescription: String = "", domID: String = "",
                 classes: [String] = [], title: String = "", label: String = "", value: String = "",
@@ -161,6 +164,8 @@ public struct Article: Sendable {
     public var words: Int
     /// What was left out, in the order first met.
     public var skipped: [SkipReason]
+    /// `WebNode.ref`s of the static text that was kept, in reading order.
+    public var sourceRefs: [Int] = []
 
     public var skippedSummary: String? {
         skipped.isEmpty ? nil : "Skipped " + skipped.map(\.label).joined(separator: ", ")
@@ -178,6 +183,7 @@ public enum ArticleExtractor {
         var chars = 0
         var linkChars = 0
         var list = 0
+        var refs: [Int] = []
     }
 
     /// `sectionAt`: a screen y inside the page; only the section whose heading is above it is kept.
@@ -206,7 +212,8 @@ public enum ArticleExtractor {
         }
         let text = render(blocks)
         let words = blocks.filter { $0.kind != .code }.reduce(0) { $0 + $1.text.split(whereSeparator: \.isWhitespace).count }
-        return Article(text: text, title: title, section: section, words: words, skipped: tally.order)
+        return Article(text: text, title: title, section: section, words: words, skipped: tally.order,
+                       sourceRefs: blocks.flatMap(\.refs))
     }
 
     // MARK: - Root
@@ -260,7 +267,7 @@ public enum ArticleExtractor {
         let rootText: Int
         var tally: Tally
         var blocks: [Block] = []
-        var pieces: [(text: String, frame: CGRect?, link: Bool)] = []
+        var pieces: [(text: String, frame: CGRect?, link: Bool, ref: Int)] = []
         var pendingKind: Block.Kind = .paragraph
         var listCounter = 0
         var currentList = 0
@@ -283,14 +290,14 @@ public enum ArticleExtractor {
             case "AXImage", "AXListMarker":
                 return
             case "AXStaticText":
-                if !n.value.isEmpty { pieces.append((n.value, n.frame, inLink)) }
+                if !n.value.isEmpty { pieces.append((n.value, n.frame, inLink, n.ref)) }
                 return
             case "AXHeading":
                 flush()
                 let text = clean(n.title.isEmpty ? inlineText(n) : n.title)
                 if !text.isEmpty {
                     blocks.append(Block(kind: .heading(max(1, min(6, n.level == 0 ? 2 : n.level))), text: text,
-                                        y: n.frame?.minY, chars: text.count))
+                                        y: n.frame?.minY, chars: text.count, refs: textRefs(n)))
                 }
                 return
             case "AXList":
@@ -313,7 +320,9 @@ public enum ArticleExtractor {
                 return
             case "AXTable", "AXGrid":
                 flush()
-                if let table = tableText(n) { blocks.append(Block(kind: .table, text: table, y: n.frame?.minY, chars: table.count)) }
+                if let table = tableText(n) {
+                    blocks.append(Block(kind: .table, text: table, y: n.frame?.minY, chars: table.count, refs: textRefs(n)))
+                }
                 return
             case "AXLink":
                 for c in n.children { walk(c, inLink: true) }
@@ -344,7 +353,7 @@ public enum ArticleExtractor {
                 flush()
                 let isTerm = n.subrole == "AXTerm"
                 for c in n.children { walk(c, inLink: inLink) }
-                if isTerm, !pieces.isEmpty { pieces.append((":", nil, false)) }
+                if isTerm, !pieces.isEmpty { pieces.append((":", nil, false, -1)) }
                 flush()
             }
         }
@@ -369,6 +378,10 @@ public enum ArticleExtractor {
             return false
         }
 
+        func textRefs(_ n: WebNode) -> [Int] {
+            n.role == "AXStaticText" ? (n.ref >= 0 ? [n.ref] : []) : n.children.flatMap(textRefs)
+        }
+
         func inlineText(_ n: WebNode) -> String {
             if n.role == "AXStaticText" { return n.value }
             if n.role == "AXImage" || WebBoilerplate.controlRoles.contains(n.role) && !WebBoilerplate.isDisclosure(n) { return "" }
@@ -389,7 +402,7 @@ public enum ArticleExtractor {
             defer { pieces = []; pendingKind = .paragraph }
             var text = ""
             var linkChars = 0
-            var last: (text: String, frame: CGRect?, link: Bool)?
+            var last: (text: String, frame: CGRect?, link: Bool, ref: Int)?
             for p in pieces {
                 // Separate pieces that touch without a space but sit apart on screen.
                 if let l = last, let a = l.text.last, let b = p.text.first, (a.isLetter || a.isNumber), (b.isLetter || b.isNumber),
@@ -407,7 +420,7 @@ public enum ArticleExtractor {
             guard !text.isEmpty, text.contains(where: { $0.isLetter || $0.isNumber }) else { return }
             let y = pieces.first(where: { $0.frame != nil })?.frame?.minY
             blocks.append(Block(kind: pendingKind, text: text, y: y, chars: text.count, linkChars: linkChars,
-                                list: pendingKind == .listItem ? currentList : 0))
+                                list: pendingKind == .listItem ? currentList : 0, refs: pieces.map(\.ref).filter { $0 >= 0 }))
         }
 
         func tableText(_ table: WebNode) -> String? {

@@ -55,6 +55,12 @@ if let i = CommandLine.arguments.firstIndex(of: "--dump-ax"), CommandLine.argume
     exit(0)
 }
 
+if let i = CommandLine.arguments.firstIndex(of: "--probe-text"), CommandLine.arguments.count > i + 2,
+   let pid = pid_t(CommandLine.arguments[i + 1]) {
+    AXDump.probeText(pid: pid, to: CommandLine.arguments[i + 2])
+    exit(0)
+}
+
 if let i = CommandLine.arguments.firstIndex(of: "--dump-web"), CommandLine.arguments.count > i + 2,
    let pid = pid_t(CommandLine.arguments[i + 1]) {
     AXDump.web(pid: pid, to: CommandLine.arguments[i + 2])
@@ -94,6 +100,51 @@ if let i = CommandLine.arguments.firstIndex(of: "--read-page"), CommandLine.argu
     }
     try? out.write(toFile: CommandLine.arguments[i + 2], atomically: true, encoding: .utf8)
     exit(0)
+}
+
+// Developer aid: `--demo-read <pid> <file> <seconds> [y]` reads that app's web article (or the
+// section at screen y) aloud but muted, runs the reading marker, and logs what it highlights.
+if let i = CommandLine.arguments.firstIndex(of: "--demo-read"), CommandLine.arguments.count > i + 3,
+   let pid = pid_t(CommandLine.arguments[i + 1]), let seconds = Double(CommandLine.arguments[i + 3]) {
+    let path = CommandLine.arguments[i + 2]
+    let y = CommandLine.arguments.count > i + 4 ? Double(CommandLine.arguments[i + 4]).map { CGFloat($0) } : nil
+    MainActor.assumeIsolated {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        var lines: [String] = []
+        let speech = SpeechController(voices: VoiceSettings())
+        speech.mute()
+        let marker = ReadingMarker(speech: speech)
+        marker.log = { lines.append($0) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            NSRunningApplication(processIdentifier: pid)?.activate()
+            if CommandLine.arguments.contains("--select-all") { // native text: select everything in the focused view
+                let app = AXUIElementCreateApplication(pid)
+                var focused: CFTypeRef?
+                AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused)
+                var count: CFTypeRef?
+                if let focused, AXUIElementCopyAttributeValue(focused as! AXUIElement, kAXNumberOfCharactersAttribute as CFString, &count) == .success,
+                   let n = count as? Int {
+                    var range = CFRange(location: 0, length: n)
+                    AXUIElementSetAttributeValue(focused as! AXUIElement, kAXSelectedTextRangeAttribute as CFString, AXValueCreate(.cfRange, &range)!)
+                }
+                Thread.sleep(forTimeInterval: 0.3)
+            }
+            let reader = SelectionReader()
+            let outcome = CommandLine.arguments.contains("--select-all")
+                ? reader.readFocused(restoreTables: false) : reader.readArticleForTesting(pid: pid, sectionAt: y)
+            guard case .selection(let sel) = outcome else {
+                try? "nothing to read\n".write(toFile: path, atomically: true, encoding: .utf8); exit(1)
+            }
+            lines.append("label: \(sel.label ?? "-"), locator: \(sel.locator == nil ? "none" : "yes")")
+            speech.speak(sel.text, filter: .smart, locator: sel.locator)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+            try? lines.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
+            exit(0)
+        }
+        withExtendedLifetime((speech, marker)) { app.run() }
+    }
 }
 
 MainActor.assumeIsolated {

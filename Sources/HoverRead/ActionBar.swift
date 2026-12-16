@@ -83,7 +83,7 @@ final class ActionBar {
 
     func speak() {
         guard let text = model.selection?.text else { return }
-        speech.speak(text, filter: model.filter)
+        speech.speak(text, filter: model.filter, locator: model.selection?.locator)
     }
 
     // MARK: - Layout
@@ -198,10 +198,53 @@ private struct ActionBarView: View {
                         .padding(.bottom, 6)
                 }
             }
+            if speech.isSpeaking {
+                Divider()
+                NowReading(speech: speech)
+            }
         }
         .fixedSize()
+        .onChange(of: speech.isSpeaking) { _, _ in DispatchQueue.main.async(execute: onResize) }
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
         .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.separator, lineWidth: 0.5))
+    }
+}
+
+/// The sentence being read, with the current word marked, and how far through the text it is.
+private struct NowReading: View {
+    @ObservedObject var speech: SpeechController
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.12)) { _ in
+            let now = speech.nowPlaying()
+            VStack(alignment: .leading, spacing: 4) {
+                ProgressView(value: now?.progress ?? 0)
+                    .progressViewStyle(.linear)
+                    .controlSize(.mini)
+                Text(now.map(Self.marked) ?? AttributedString("Starting…"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .frame(width: 304, height: 32, alignment: .topLeading)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+        }
+    }
+
+    /// The sentence with the word being said in the accent colour.
+    static func marked(_ now: SpeechController.NowPlaying) -> AttributedString {
+        var text = AttributedString(now.sentenceText)
+        if let word = now.word, let inSentence = now.chunkText.range(of: now.sentenceText),
+           word.lowerBound >= inSentence.lowerBound, word.upperBound <= inSentence.upperBound {
+            let start = now.chunkText.distance(from: inSentence.lowerBound, to: word.lowerBound)
+            let length = now.chunkText.distance(from: word.lowerBound, to: word.upperBound)
+            let lo = text.index(text.startIndex, offsetByCharacters: start)
+            let hi = text.index(lo, offsetByCharacters: length)
+            text[lo..<hi].foregroundColor = .accentColor
+            text[lo..<hi].font = .system(size: 12, weight: .semibold)
+        }
+        return text
     }
 }
 

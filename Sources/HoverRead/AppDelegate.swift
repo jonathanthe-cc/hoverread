@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let monitor = SelectionMonitor()
     private var speech: SpeechController!
     private var bar: ActionBar!
+    private var marker: ReadingMarker!
     private var cancellables = Set<AnyCancellable>()
     private var trustTimer: Timer?
     private var lastSelection: CapturedSelection?
@@ -26,6 +27,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         get { defaults.object(forKey: "articleOnSelectAll") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "articleOnSelectAll"); monitor.articleOnSelectAll = newValue }
     }
+    private var showMarker: Bool {
+        get { defaults.object(forKey: "showMarker") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "showMarker"); marker.isEnabled = newValue }
+    }
+    private var markerFollows: Bool {
+        get { defaults.object(forKey: "markerFollows") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "markerFollows"); marker.follows = newValue }
+    }
     private var filterMode: FilterMode {
         get { FilterMode(rawValue: defaults.string(forKey: "filterMode") ?? "") ?? .smart }
         set { defaults.set(newValue.rawValue, forKey: "filterMode"); bar.model.filter = newValue }
@@ -34,6 +43,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         speech = SpeechController(voices: VoiceSettings())
         bar = ActionBar(speech: speech)
+        marker = ReadingMarker(speech: speech)
+        marker.isEnabled = showMarker
+        marker.follows = markerFollows
         bar.model.filter = filterMode
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -122,6 +134,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         article.state = articleOnSelectAll ? .on : .off
         article.indentationLevel = 1
         menu.addItem(article)
+        let markerItem = item("Highlight what's being read", #selector(toggleMarker))
+        markerItem.state = showMarker ? .on : .off
+        menu.addItem(markerItem)
+        let follow = item("Scroll web pages to follow along", #selector(toggleFollow))
+        follow.state = markerFollows ? .on : .off
+        follow.indentationLevel = 1
+        follow.isEnabled = showMarker
+        menu.addItem(follow)
 
         let filterItem = NSMenuItem(title: "Speech filter", action: nil, keyEquivalent: "")
         let filterMenu = NSMenu()
@@ -266,7 +286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func speakLast() {
         guard let sel = lastSelection else { return }
-        speech.speak(sel.text, filter: filterMode)
+        speech.speak(sel.text, filter: filterMode, locator: sel.locator)
     }
 
     @objc private func stopSpeaking() { speech.stop() }
@@ -288,6 +308,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleSelectAll() { selectAllEnabled.toggle() }
     @objc private func toggleArticleOnSelectAll() { articleOnSelectAll.toggle() }
+    @objc private func toggleMarker() { showMarker.toggle() }
+    @objc private func toggleFollow() { markerFollows.toggle() }
 
     @objc private func readArticle() {
         // After the menu closes, so the front window is the reader's page again.
