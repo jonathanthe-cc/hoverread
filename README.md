@@ -29,6 +29,18 @@ The model is gated and **not** included in this repo.
    uvx ptts --model ./models/phonon-40m-multilingual --lang en --quant q8 "Hello" -o hello.wav
    ```
 
+## Gemini setup
+Ask Gemini uses **Gemini 3.5 Flash Lite** with your own Google AI Studio key.
+
+1. Create a key at https://aistudio.google.com/apikey
+2. Either paste it in HoverRead's Settings (stored in the Keychain), or, for development, store it in the Keychain yourself:
+   ```sh
+   security add-generic-password -a "$USER" -s GEMINI_API_KEY -w   # prompts for the key, keeps it out of shell history
+   ```
+   Running from a terminal, `export GEMINI_API_KEY=...` also works.
+
+Never commit your key. `.env` files are git-ignored.
+
 ## License
 HoverRead's code is MIT licensed (see [LICENSE](LICENSE)).
 The Phonon model weights are licensed **CC BY-NC 4.0** by Gradium (non-commercial use only) and are downloaded separately.

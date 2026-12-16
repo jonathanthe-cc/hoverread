@@ -140,9 +140,10 @@ The filter turns raw selected text into clean, speakable text. It runs before TT
 
 | ID | Requirement |
 |---|---|
-| F6.1 | The API key is entered in Settings and stored in the macOS **Keychain**, never in a file or the repo. |
-| F6.2 | Call the Gemini API (`generateContent` with streaming) with the selected passage as context and the user's question. Quick prompts: Explain, Summarize, Translate, Define. |
-| F6.3 | The model name is a setting, defaulting to Google's current Flash model. |
+| F6.1 | The key is a Google AI Studio API key named **`GEMINI_API_KEY`**. Lookup order: (1) the `GEMINI_API_KEY` environment variable (for development and CLI runs), (2) the macOS **Keychain** item `GEMINI_API_KEY`, written by the Settings screen. Never stored in a file or the repo, never logged. Note: apps opened from Finder don't see variables set in `~/.zshrc`, so the Keychain is the normal path for the installed app. |
+| F6.2 | Call the Gemini API (`POST https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse`, key sent in the `x-goog-api-key` header, never in the URL) with the selected passage as context and the user's question. Quick prompts: Explain, Summarize, Translate, Define. |
+| F6.3 | Default model: **Gemini 3.5 Flash Lite** (model ID `gemini-3.5-flash-lite`, to be confirmed against the key's model list in M5). The model ID stays editable in Settings. |
+| F6.3a | Gemini receives the **original** selected text, not the smart-filtered text, because the model understands tables and formatting. |
 | F6.4 | The answer streams into a floating panel with Copy, Speak answer and Save to note. |
 | F6.5 | Before the first call, show a one-time notice that the passage is sent to Google. |
 | F6.6 | If there is no key or no network, the button explains why and links to Settings. |
