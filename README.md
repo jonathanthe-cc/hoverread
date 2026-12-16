@@ -2,49 +2,101 @@
 
 # HoverRead
 
-A local-first macOS menu bar app: highlight text anywhere, hover over it, and **speak it**, **save it to notes**, or **ask Gemini** about it.
+A local-first macOS menu bar app that reads text aloud from any app, and turns what you read into flashcards you actually review.
 
-> Status: v0.1 in progress. Highlight detection, action bar and on-device speech work; notes and Gemini are next. See [PRD.md](PRD.md).
+Highlight text anywhere (or rest the pointer on a highlight) and a small bar offers **Speak**. Speech is synthesized on your Mac with [Phonon 40m multilingual](https://huggingface.co/gradium/phonon-40m-multilingual). Articles you listen to become review lessons, scheduled with FSRS, that can be mirrored into Obsidian.
+
+> Status: v0.2. Reading, review, Obsidian sync, audio export and the local API work. Notes sidebar and Ask Gemini are planned. See [PRD.md](PRD.md) and [docs/PRD-review.md](docs/PRD-review.md).
+
+## Keys
+
+| Key | What it does |
+|---|---|
+| Highlight, or hover a highlight | Shows the bar: Speak, voice ‹ › switcher, save for review, preview of what will be spoken |
+| **⌥⌘R** | Read the selection now (falls back to ⌘C for apps like Zed). Without the Accessibility permission: read the clipboard |
+| **⌃⌥A** | Read the page under the pointer in a PDF, or the section under the pointer on a web page |
+| **⌃⌥W** | Read the whole article of the front web page, without menus, sidebars, ads, comments or page extras, and without selecting anything |
+| **⌃⌥[** / **⌃⌥]** | While listening: previous / next section |
+| **Esc** | Stop speaking |
+
+⌘A still works too, but the browser then highlights the whole page.
+
+## Features
+
+### Reading
+- **Selection detection** in any app through the macOS Accessibility API. Without the permission HoverRead runs in **clipboard mode**: copy text, then press ⌥⌘R (or menu → Read clipboard).
+- **On-device speech** in English, French, German, Spanish and Portuguese, with 107 voices, three deliveries (Steady, Natural, Expressive) and four speeds. Falls back to the system voice if the model is missing.
+- **Article reading** on web pages: the page's accessibility tree (landmarks, headings, DOM classes) keeps the article and skips navigation, sidebars, ads, comments, related posts and cookie banners. The bar says what was skipped.
+- **Structure-aware reading:** headings, paragraphs and lists get their own pauses; tables are announced with their columns and each row is read against its headers ("Ana: Age 31, City Lisbon"). Glued words, citation marks and ALL-CAPS lines are repaired, and code blocks are skipped. Smart filter: table pipes, markup and symbols are not read. Menu → **Tables**, **Pauses** and **Speech filter** to adjust.
+- **Reading marker:** a highlighter follows the sentence being read in the app or web page it came from (scrolling web pages along), and the bar shows the sentence with the current word marked.
+- **While listening:** previous/next section and slower/faster buttons in the bar. A speed change carries on from where you are.
+- **Save as audio:** menu → *Save last reading as audio…* writes an .m4a with your voice and pauses, about 10× faster than real time on an M2.
+
+### Review
+- Every article you listen to (half of it, or 90 seconds), or passage you save with the cards button, becomes a **lesson**: fill-in-the-blank cards, multiple choice, one "in your own words" card, and a short summary.
+- **FSRS scheduling** (the model Anki uses): lessons you remember well spread out to weeks and months; ones you forget come back within two days. A small reminder card and a soft two-note chime say when some are due (daytime only, and only while you're at the Mac).
+- **Who writes the cards:** by default, HoverRead picks them from the page's own sentences on your Mac. You can opt in to **Gemini** (best cards; the page text is sent to Google) or **Apple Intelligence** (on device, macOS 26+, slower and sometimes wrong). The same model grades your own-words answers.
+- Each card **links back to its sentence** on the page (`#:~:text=` links highlight it in Safari and Chromium browsers).
+- **From your reading today:** Home shows a few passages from what you read, different each day.
+- **Make a lesson from a link:** menu → *Make a lesson from a link…*. The page loads out of sight (no cookies or logins) and HoverRead takes the article.
+
+### Obsidian and the knowledge graph
+- Menu → **Obsidian → Sync lessons to an Obsidian vault…** writes one note per lesson into `HoverRead/` (front matter, summary, key points, cards as folded callouts with links back to the page). Notes stay in sync as you review.
+- Write anything under `## My notes`; sync keeps it. Files HoverRead didn't create are never overwritten.
+- **Build knowledge graph with Gemini** sends each lesson's title, summary and key terms (never the page text) and writes concept notes into `HoverRead/Concepts/`, linked to the lessons and to each other with `[[wiki links]]`, so Obsidian's graph view shows how your reading connects.
+
+### Automation
+Local API and `hoverread://` links for Shortcuts, Raycast and scripts. The API is off by default, listens on 127.0.0.1 only, needs a token, and refuses requests from web pages. Turn it on under menu → **Local API**, then *Copy token*.
+
+```sh
+curl -X POST http://127.0.0.1:47823/v1/speak -H "Authorization: Bearer <token>" -d '{"text":"Hello"}'
+open "hoverread://lesson?url=https://example.com/post"
+```
+
+| Endpoint | |
+|---|---|
+| `GET /v1/status` | speaking, lesson and due counts |
+| `POST /v1/speak` | `{"text": "..."}` reads it aloud |
+| `POST /v1/stop` | stops speaking |
+| `POST /v1/read-article` | reads the article in the front browser window, like ⌃⌥W |
+| `GET /v1/lessons` | your lessons, with summaries and due dates |
+| `POST /v1/lessons` | `{"url": "..."}` or `{"text": "...", "title": "..."}` makes a lesson |
+
+Links: `hoverread://speak?text=…`, `stop`, `review`, `lesson?url=…`, `read-clipboard`.
+
+### Planned
+- Notes sidebar: a searchable brain-dump of passages you saved.
+- Ask Gemini about a selection.
+- A settings window and a model manager.
+
+## Privacy
+Speech, card picking, grading by default, scheduling and storage all stay on your Mac. Lessons live in `~/Library/Application Support/HoverRead/review/`. Only two things can reach the network, and only after you opt in:
+- **Gemini** card writing (the lesson's title and text), grading (the question, its key points and your answer) and the knowledge graph (titles, summaries and key terms).
+- **Make a lesson from a link** loads the page you gave it.
+
+## Requirements
+- macOS 15+ on Apple silicon (tested on an M2 with 8 GB).
+- Apple Intelligence cards: macOS 26+ with Apple Intelligence turned on.
+- Gemini features: your own Google AI Studio key.
 
 ## Build and run
 ```sh
 scripts/build-app.sh          # downloads + verifies the ptts runtime, builds and signs build/HoverRead.app
-open build/HoverRead.app      # grant Accessibility when asked
-swift run HoverReadChecks     # filter / table / chunking / WAV / review-card checks
+open build/HoverRead.app      # grant Accessibility when asked (or use clipboard mode)
+swift run HoverReadChecks     # fixture checks: filter, tables, chunking, WAV, cards, FSRS, Obsidian, DOM, API
+```
+
+Developer flags:
+```sh
 build/HoverRead.app/Contents/MacOS/HoverRead --self-test   # silent end-to-end speech check
 .build/debug/HoverRead --render-review /tmp/review          # review screens as PNGs (cards from /tmp/review/page.txt)
-.build/debug/HoverRead --review-apple page.txt              # cards from Apple's on-device model
+.build/debug/HoverRead --review-gemini page.txt             # cards and a grade from Gemini
+.build/debug/HoverRead --review-apple page.txt              # cards and a grade from Apple's on-device model
 .build/debug/HoverRead --read-link <url> out.txt            # the article behind a link, as "Make a lesson from a link" sees it
 .build/debug/HoverRead --obsidian-export <vault> [--graph]  # write lesson notes (and a Gemini concept graph) into a vault
 .build/debug/HoverRead --export-audio in.txt out.m4a        # "Save as audio" from the command line
 .build/debug/HoverRead --skip-test                          # muted check of section skipping and speed changes
 ```
-Highlight text anywhere, or rest the pointer on a highlight, and a small bar offers **Speak**. **⌥⌘R** reads the selection on demand (falls back to ⌘C for apps like Zed). **⌃⌥A** takes just the page under the pointer in a PDF, or on a web page the section under the pointer. **⌃⌥W** reads the whole article of the front web page, without menus, sidebars, ads, comments or page extras like data previews, and without selecting anything. (⌘A still works too, but the browser highlights the whole page.) While listening, **⌃⌥[** and **⌃⌥]** jump to the previous and next section, and the bar has the same buttons plus slower/faster. **Esc** stops speech.
-
-Without the Accessibility permission HoverRead runs in **clipboard mode**: copy text, then press ⌥⌘R (or menu → Read clipboard).
-
-## Features (planned)
-- Detects highlighted text under the pointer in any app (macOS Accessibility).
-- Text-to-speech with [Phonon 40m multilingual](https://huggingface.co/gradium/phonon-40m-multilingual), fully on device (en, fr, de, es, pt).
-- Smart filter: skips table pipes, markup and symbols; reads only words and numbers.
-- Article reading on web pages: uses the page's accessibility tree (landmarks, headings, DOM classes) to keep the article and skip navigation, sidebars, ads, comments, related posts and cookie banners. The bar says what was skipped.
-- Reading marker: a highlighter follows the sentence being read in the app or web page it came from (scrolling web pages along), and the bar shows the sentence with the current word marked.
-- Structure-aware reading: headings, paragraphs and lists get their own pauses; tables are announced with their columns and each row is read against its headers ("Ana: Age 31, City Lisbon"). Glued words, citation marks and ALL-CAPS lines are repaired, and code blocks are skipped. Menu bar → **Tables** and **Pauses** to adjust.
-- Review: every article you listen to (or passage you save with the cards button) becomes a lesson of flashcards: fill in the blank, multiple choice and one "in your own words", plus a short summary. Reviews are scheduled with FSRS (the model Anki uses): lessons you remember well spread out, ones you forget come back within two days. A small reminder card and a soft two-note chime say when some are due. Cards are picked from the page on the Mac; Apple Intelligence (on device) or Gemini can write and grade them if you opt in. Each card links back to its sentence on the page (`#:~:text=` links), and Home shows a few passages from your reading each day. See [docs/PRD-review.md](docs/PRD-review.md).
-- Make a lesson from a link: paste a URL; HoverRead loads it out of sight and takes the article.
-- Obsidian: lessons are mirrored into your vault as Markdown notes (summary, key points, cards, your own notes kept). **Build knowledge graph with Gemini** links them through concept notes with `[[wiki links]]`, from titles, summaries and key terms only.
-- Save as audio: the last reading as an .m4a file, with your voice and pauses.
-- Local API and `hoverread://` links for Shortcuts, Raycast and scripts (off by default, 127.0.0.1 only, token required):
-  ```sh
-  curl -X POST http://127.0.0.1:47823/v1/speak -H "Authorization: Bearer <token>" -d '{"text":"Hello"}'
-  open "hoverread://lesson?url=https://example.com/post"
-  ```
-  Endpoints: `GET /v1/status`, `POST /v1/speak`, `POST /v1/stop`, `POST /v1/read-article`, `GET /v1/lessons`, `POST /v1/lessons` (`{"url"}` or `{"text","title"}`). Links: `speak?text=`, `stop`, `review`, `lesson?url=`, `read-clipboard`. Menu → Local API → Copy token.
-- Notes sidebar: a searchable brain-dump of passages you saved.
-- Ask Gemini: the only network feature, using your own API key stored in the Keychain.
-
-## Requirements
-- macOS 15+ on Apple silicon (tested on M2, 8 GB).
 
 ## Getting the TTS model
 The model is gated and **not** included in this repo.
@@ -63,16 +115,16 @@ The model is gated and **not** included in this repo.
    ```
 
 ## Gemini setup
-Ask Gemini uses **Gemini 3.5 Flash Lite** with your own Google AI Studio key.
+HoverRead uses **Gemini 3.5 Flash Lite** with your own Google AI Studio key.
 
 1. Create a key at https://aistudio.google.com/apikey
-2. Either paste it in HoverRead's Settings (stored in the Keychain), or, for development, store it in the Keychain yourself:
+2. Store it in the Keychain under the name `GEMINI_API_KEY`:
    ```sh
    security add-generic-password -a "$USER" -s GEMINI_API_KEY -w   # prompts for the key, keeps it out of shell history
    ```
    Running from a terminal, `export GEMINI_API_KEY=...` also works.
 
-Never commit your key. `.env` files are git-ignored.
+The key is sent only in the `x-goog-api-key` header and never logged. Never commit your key; `.env` files are git-ignored.
 
 ## Icon
 A highlighted line of text turning into a sound wave. Generated in code: `swift scripts/make-icon.swift Resources/AppIcon.icns docs/icon.png`. The menu bar uses a monochrome version (`MenuBarIcon.swift`).
