@@ -83,6 +83,7 @@ private struct ResultView: View {
                 row("Highlight position", result.bounds.map { "\(Int($0.width))×\(Int($0.height)) pt" } ?? "not available")
                 row("Pointer inside", result.pointerInside.map { $0 ? "yes" : "no" } ?? "can't tell")
                 row("Time", String(format: "%.1f ms", result.elapsedMs))
+                if result.trigger == .mouseUp { row("Tries", "\(result.attempt + 1)") }
             }
             .font(.system(size: 11, design: .monospaced))
         }

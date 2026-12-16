@@ -70,8 +70,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         if let m = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp, handler: { [weak self] event in
             guard let self, self.mouseUpEnabled, self.dragged || event.clickCount >= 2 else { return }
-            // Give the app a moment to update its selection.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { self.probe(.mouseUp) }
+            // Give the app a moment to update its selection; probe() retries if it's still not there.
+            let point = self.pointerAX()
+            DispatchQueue.main.asyncAfter(deadline: .now() + self.mouseUpDelays[0]) {
+                self.probe(.mouseUp, at: point)
+            }
         }) { monitors.append(m) }
     }
 
@@ -92,9 +95,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return CGPoint(x: m.x, y: primaryHeight - m.y)
     }
 
-    private func probe(_ trigger: Trigger) {
+    /// Mouse-up reads are tried at these delays (seconds after release) until one finds text.
+    private let mouseUpDelays: [TimeInterval] = [0.08, 0.3, 0.8]
+    private var mouseUpGeneration = 0
+
+    private func probe(_ trigger: Trigger, at fixedPoint: CGPoint? = nil, attempt: Int = 0) {
         guard AXIsProcessTrusted() else { updateStatusTitle(); return }
-        let point = pointerAX()
+        let point = fixedPoint ?? pointerAX()
 
         if trigger == .hover {
             guard hypot(point.x - lastProbePoint.x, point.y - lastProbePoint.y) > 2 else { return }
@@ -103,21 +110,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         var result = reader.read(at: point)
         result.trigger = trigger
+        result.attempt = attempt
 
         switch trigger {
         case .hover:
             guard result.found, result.pointerInside == true else { return }
+            log(result)
             let key = "\(result.pid):\(result.text!.hashValue)"
             if key != lastHoverKey { stats.record(result) } // count each selection once
             lastHoverKey = key
             panel.show(result)
 
         case .mouseUp:
+            if attempt == 0 { mouseUpGeneration += 1 }
+            let generation = mouseUpGeneration
+            log(result)
+            if !result.found, !result.secure, attempt + 1 < mouseUpDelays.count {
+                let wait = mouseUpDelays[attempt + 1] - mouseUpDelays[attempt]
+                DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+                    // Skip if a newer selection started meanwhile.
+                    guard let self, generation == self.mouseUpGeneration else { return }
+                    self.probe(.mouseUp, at: point, attempt: attempt + 1)
+                }
+                return
+            }
             lastHoverKey = nil
             stats.record(result)
             panel.show(result)
 
         case .hotkey:
+            log(result)
             if result.found || result.secure {
                 stats.record(result)
                 panel.show(result)
@@ -140,10 +162,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 } else {
                     r.note = "AX and ⌘C both found nothing"
                 }
+                r.diagnostics = ["⌘C fallback: \(text == nil ? "clipboard did not change" : "clipboard changed but had no plain text") "
+                                 + String(format: "after %.0f ms", r.elapsedMs)]
+                if r.found { r.diagnostics = [String(format: "⌘C fallback: got %d chars in %.0f ms", r.text!.count, r.elapsedMs)] }
+                self.log(r)
                 self.stats.record(r)
                 self.panel.show(r)
             }
         }
+    }
+
+    // MARK: - Diagnostics (no selected text, only roles, error codes and counts)
+
+    private var diagnosticLog: [String] = []
+    private var logCounter = 0
+
+    private func log(_ r: ProbeResult) {
+        logCounter += 1
+        let head = String(format: "#%d %@%@ · %@ · %@ · %@ · position %@ · %.0f ms",
+                          logCounter, r.trigger.rawValue,
+                          r.attempt > 0 ? " (retry \(r.attempt))" : "",
+                          r.bundleID, r.method.rawValue,
+                          r.found ? "\(r.text!.count) chars" : (r.note ?? "nothing"),
+                          r.bounds == nil ? "missing" : "ok", r.elapsedMs)
+        diagnosticLog.append(([head] + r.diagnostics.map { "    " + $0 }).joined(separator: "\n"))
+        if diagnosticLog.count > 40 { diagnosticLog.removeFirst(diagnosticLog.count - 40) }
+    }
+
+    @objc private func copyDiagnostics() {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString("SelectionProbe diagnostics (last \(diagnosticLog.count) reads)\n\n" + diagnosticLog.joined(separator: "\n\n"),
+                     forType: .string)
     }
 
     // MARK: - Chromium / Electron
@@ -201,6 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         results.submenu = sub
         menu.addItem(results)
         menu.addItem(item("Copy report as Markdown", #selector(copyReport)))
+        menu.addItem(item("Copy diagnostics (last 40 reads)", #selector(copyDiagnostics)))
         menu.addItem(item("Reset results", #selector(resetStats)))
         menu.addItem(.separator())
         menu.addItem(item("Quit SelectionProbe", #selector(quit), key: "q"))
@@ -233,7 +284,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pb.setString(stats.markdown(), forType: .string)
     }
 
-    @objc private func resetStats() { stats.reset() }
+    @objc private func resetStats() { stats.reset(); diagnosticLog = []; logCounter = 0 }
 
     @objc private func openAccessibilitySettings() {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)

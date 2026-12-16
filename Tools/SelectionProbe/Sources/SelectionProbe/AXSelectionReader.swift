@@ -6,20 +6,33 @@ final class AXSelectionReader {
     private let systemWide = AXUIElementCreateSystemWide()
     private let ownPID = ProcessInfo.processInfo.processIdentifier
 
+    /// How far up the tree to look. Web pages (e.g. tables in chat apps) nest very deeply.
+    private let maxDepth = 80
+    /// Trace lines for the current read: roles and error codes only, never text.
+    private var trace: [String] = []
+
     init() {
-        // Never let a slow or hung app block us for long.
-        AXUIElementSetMessagingTimeout(systemWide, 0.25)
+        // Chromium and PDF views may build their AX tree on first request; allow time for that.
+        AXUIElementSetMessagingTimeout(systemWide, 0.6)
     }
 
     /// `point` uses AX coordinates: top-left origin of the primary screen.
     func read(at point: CGPoint) -> ProbeResult {
+        trace = []
+        var result = readSelection(at: point)
+        result.diagnostics = trace
+        return result
+    }
+
+    private func readSelection(at point: CGPoint) -> ProbeResult {
         let start = CFAbsoluteTimeGetCurrent()
         var result = ProbeResult()
 
         var hit: AXUIElement?
         let err = AXUIElementCopyElementAtPosition(systemWide, Float(point.x), Float(point.y), &hit)
         guard err == .success, let element = hit else {
-            result.note = "No AX element at pointer (\(err.rawValue))"
+            result.note = "No AX element at pointer (\(axErrorName(err)))"
+            trace.append("hit-test failed: \(axErrorName(err))")
             result.elapsedMs = ms(since: start)
             return result
         }
@@ -44,29 +57,29 @@ final class AXSelectionReader {
             return result
         }
 
+        trace.append("app \(result.bundleID)")
+
         // 1. The element under the pointer and its ancestors.
-        var current: AXUIElement? = element
-        for _ in 0..<12 {
-            guard let el = current else { break }
-            if let sel = selection(in: el) {
-                apply(sel, to: &result)
-                break
-            }
-            current = axElement(el, kAXParentAttribute)
+        trace.append("— from pointer:")
+        if let sel = searchUp(from: element) {
+            apply(sel, to: &result)
         }
 
-        // 2. The app's focused element (selection may live there even if the hit element is a child).
+        // 2. The app's focused element and its ancestors (selection may live there).
         if !result.found {
             let appElement = AXUIElementCreateApplication(pid)
-            AXUIElementSetMessagingTimeout(appElement, 0.25)
+            AXUIElementSetMessagingTimeout(appElement, 0.6)
+            trace.append("— from focused element:")
             if let focused = axElement(appElement, kAXFocusedUIElementAttribute) {
                 if isSecure(focused) {
                     result.secure = true
                     result.note = "Focused field is secure: ignored on purpose"
-                } else if var sel = selection(in: focused) {
+                } else if var sel = searchUp(from: focused) {
                     sel.method = .axFocused
                     apply(sel, to: &result)
                 }
+            } else {
+                trace.append("no focused element (\(lastError))")
             }
         }
 
@@ -101,6 +114,59 @@ final class AXSelectionReader {
         var text: String
         var bounds: CGRect?
         var role: String?
+    }
+
+    /// Walks from `start` to the window, checking each element for a selection.
+    /// Stops at the first web area, since its text-marker selection covers the whole page.
+    private func searchUp(from start: AXUIElement) -> Selection? {
+        var current: AXUIElement? = start
+        var depth = 0
+        while let el = current, depth < maxDepth {
+            let role = string(el, kAXRoleAttribute) ?? "?"
+            if let sel = selection(in: el) {
+                trace.append("  [\(depth)] \(role) → found via \(sel.method.rawValue), \(sel.text.count) chars, position \(sel.bounds == nil ? "missing" : "ok")")
+                return sel
+            }
+            trace.append("  [\(depth)] \(role): \(selectionAttributeSummary(el))")
+            if role == "AXWebArea" || role == (kAXWindowRole as String) || role == (kAXApplicationRole as String) { break }
+            current = axElement(el, kAXParentAttribute)
+            depth += 1
+        }
+        if depth >= maxDepth { trace.append("  stopped: deeper than \(maxDepth) levels") }
+        return nil
+    }
+
+    /// Why an element gave no selection, as error names. Collapsed to keep the log short.
+    private func selectionAttributeSummary(_ el: AXUIElement) -> String {
+        var v: CFTypeRef?
+        let textErr = AXUIElementCopyAttributeValue(el, kAXSelectedTextAttribute as CFString, &v)
+        let textState = textErr == .success ? "empty" : axErrorName(textErr)
+        let markerErr = AXUIElementCopyAttributeValue(el, "AXSelectedTextMarkerRange" as CFString, &v)
+        var markerState = markerErr == .success ? "present" : axErrorName(markerErr)
+        if markerErr == .success, let m = v {
+            var s: CFTypeRef?
+            let strErr = AXUIElementCopyParameterizedAttributeValue(el, "AXStringForTextMarkerRange" as CFString, m, &s)
+            markerState += strErr == .success ? " (string: \((s as? String)?.count ?? 0) chars)" : " (string: \(axErrorName(strErr)))"
+        }
+        return "selectedText \(textState), marker \(markerState)"
+    }
+
+    private var lastError = "?"
+
+    private func axErrorName(_ e: AXError) -> String {
+        switch e {
+        case .success: return "ok"
+        case .attributeUnsupported: return "unsupported"
+        case .noValue: return "no value"
+        case .cannotComplete: return "timeout/cannot complete"
+        case .notImplemented: return "not implemented"
+        case .apiDisabled: return "AX disabled"
+        case .invalidUIElement: return "invalid element"
+        case .parameterizedAttributeUnsupported: return "param unsupported"
+        case .illegalArgument: return "illegal argument"
+        case .failure: return "failure"
+        default: return "error \(e.rawValue)"
+        }
     }
 
     private func selection(in el: AXUIElement) -> Selection? {
@@ -139,7 +205,9 @@ final class AXSelectionReader {
 
     private func copy(_ el: AXUIElement, _ name: String) -> CFTypeRef? {
         var value: CFTypeRef?
-        return AXUIElementCopyAttributeValue(el, name as CFString, &value) == .success ? value : nil
+        let err = AXUIElementCopyAttributeValue(el, name as CFString, &value)
+        if err != .success { lastError = axErrorName(err) }
+        return err == .success ? value : nil
     }
 
     private func copyParam(_ el: AXUIElement, _ name: String, _ param: CFTypeRef) -> CFTypeRef? {

@@ -28,6 +28,10 @@ struct ProbeResult {
     var secure = false
     var elapsedMs: Double = 0
     var note: String?
+    /// Retry number for mouse-up reads (0 = first try).
+    var attempt = 0
+    /// Element roles and AX error codes seen during the read. Never contains selected text.
+    var diagnostics: [String] = []
 
     var found: Bool { !(text ?? "").isEmpty }
 }

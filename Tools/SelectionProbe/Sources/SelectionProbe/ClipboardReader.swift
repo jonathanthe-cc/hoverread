@@ -15,7 +15,7 @@ final class ClipboardReader {
         postCommandC()
 
         var text: String?
-        for _ in 0..<40 { // up to ~400 ms
+        for _ in 0..<100 { // up to ~1 s (web apps can be slow to fill the clipboard)
             try? await Task.sleep(nanoseconds: 10_000_000)
             if pb.changeCount != before {
                 text = pb.string(forType: .string)
@@ -35,9 +35,12 @@ final class ClipboardReader {
         return text
     }
 
-    /// The hotkey's ⌥⌘ may still be held; wait briefly so the app sees a clean ⌘C.
+    /// The hotkey's ⌥⌘ may still be held. A held ⌥ turns our ⌘C into ⌥⌘C, which Chrome treats
+    /// as "inspect element", so wait (up to 1.5 s) until the modifiers are released.
     private func waitForModifiersReleased() async {
-        for _ in 0..<50 where NSEvent.modifierFlags.contains(.option) {
+        for _ in 0..<150 {
+            let flags = NSEvent.modifierFlags.intersection([.option, .command, .shift, .control])
+            if flags.isEmpty { return }
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
     }
