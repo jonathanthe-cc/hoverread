@@ -132,7 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(item("Read selection now (⌥⌘R)", #selector(readNow)))
         menu.addItem(item("Read page or section under pointer (⌃⌥A)", #selector(readPage)))
-        menu.addItem(item("Read article in front window", #selector(readArticle)))
+        menu.addItem(item("Read article in front window (⌃⌥W)", #selector(readArticle)))
         menu.addItem(.separator())
         let dueCount = review.due.count
         let reviewItem = item(dueCount > 0 ? "Review lessons… (\(dueCount) due)" : "Review lessons…", #selector(openReview))

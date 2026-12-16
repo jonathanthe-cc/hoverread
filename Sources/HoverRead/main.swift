@@ -159,13 +159,27 @@ if let i = CommandLine.arguments.firstIndex(of: "--demo-read"), CommandLine.argu
                 }
                 Thread.sleep(forTimeInterval: 0.3)
             }
+            if CommandLine.arguments.contains("--web-select-all") { // a real ⌘A keypress, as you'd do in a browser
+                let src = CGEventSource(stateID: .hidSystemState)
+                for down in [true, false] {
+                    let e = CGEvent(keyboardEventSource: src, virtualKey: 0x00, keyDown: down) // "a"
+                    e?.flags = .maskCommand
+                    e?.post(tap: .cghidEventTap)
+                }
+                Thread.sleep(forTimeInterval: 0.5)
+            }
             let reader = SelectionReader()
-            let outcome = CommandLine.arguments.contains("--select-all")
+            let started = Date()
+            let outcome = CommandLine.arguments.contains("--web-select-all")
+                ? reader.readFocused(restoreTables: false, articleOnWeb: true)
+                : CommandLine.arguments.contains("--select-all")
                 ? reader.readFocused(restoreTables: false) : reader.readArticleForTesting(pid: pid, sectionAt: y)
+            lines.append(String(format: "read in %.2fs", Date().timeIntervalSince(started)))
             guard case .selection(let sel) = outcome else {
                 try? "nothing to read\n".write(toFile: path, atomically: true, encoding: .utf8); exit(1)
             }
-            lines.append("label: \(sel.label ?? "-"), locator: \(sel.locator == nil ? "none" : "yes")")
+            lines.append("label: \(sel.label ?? "-"), locator: \(sel.locator == nil ? "none" : "yes"), words: \(sel.text.split(separator: " ").count)")
+            lines.append("starts: " + String(sel.text.prefix(160)).replacingOccurrences(of: "\n", with: " / "))
             speech.speak(sel.text, filter: .smart, locator: sel.locator)
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {

@@ -48,7 +48,7 @@ public struct WebNode: Sendable {
 
 /// Why part of a page was left out of the article.
 public enum SkipReason: String, CaseIterable, Sendable {
-    case navigation, header, footer, sidebar, comments, ads, related, share, newsletter, cookies, popups, toc, embeds, forms, linkLists
+    case navigation, header, footer, sidebar, comments, ads, related, share, newsletter, cookies, popups, toc, embeds, forms, linkLists, extras
 
     public var label: String {
         switch self {
@@ -67,6 +67,7 @@ public enum SkipReason: String, CaseIterable, Sendable {
         case .embeds: return "embedded frames"
         case .forms: return "forms"
         case .linkLists: return "link lists"
+        case .extras: return "page extras (tags, data previews, widgets)"
         }
     }
 
@@ -189,8 +190,12 @@ public enum ArticleExtractor {
     /// `sectionAt`: a screen y inside the page; only the section whose heading is above it is kept.
     public static func extract(_ page: WebNode, sectionAt y: CGFloat? = nil) -> Article? {
         var tally = Tally()
-        let root = chooseRoot(page)
+        var root = chooseRoot(page)
         tallyOutside(page, root: root, into: &tally)
+        if let body = contentBody(in: root) {
+            tally.add(.extras)
+            root = body
+        }
 
         var serializer = Serializer(rootText: root.textLength, tally: tally)
         serializer.walk(root, isRoot: true)
@@ -233,6 +238,42 @@ public enum ArticleExtractor {
                   best.role != "AXStaticText" else { return node }
             node = best
         }
+    }
+
+    /// Class names sites give the container of the readable text itself (Markdown output,
+    /// CMS post bodies, docs generators). Hugging Face, GitHub and Tailwind sites use `prose`
+    /// or `markdown-body`; WordPress `entry-content`; Docusaurus `theme-doc-markdown`; MkDocs `md-content`.
+    static let contentBodyClasses: Set<String> = [
+        "prose", "markdown-body", "markdown", "entry-content", "post-content", "post-body", "article-content",
+        "article-body", "articlebody", "story-body", "content-body", "theme-doc-markdown", "md-content",
+        "rst-content", "blog-post-content", "single-post-content", "post__content", "article__content",
+        "article__body", "c-entry-content", "td-post-content",
+    ]
+
+    /// Inside the main area, the text container when the area also holds page extras (a header
+    /// with tags, a data preview, a sidebar): the largest container with a content-body class
+    /// and at least 500 characters. Keeps the page's h1 when the container has none.
+    static func contentBody(in root: WebNode) -> WebNode? {
+        let bodies = find(root, isRoot: true) { n in
+            n.textLength >= 500 && n.classes.contains { contentBodyClasses.contains($0.lowercased()) }
+        }
+        guard var body = bodies.max(by: { $0.textLength < $1.textLength }) else { return nil }
+        // Only when what's around it is big and not already skipped as boilerplate: a byline and
+        // an intro paragraph beside the post body stay; a data preview or tag header doesn't.
+        func isBody(_ n: WebNode) -> Bool { n.classes == body.classes && n.textLength == body.textLength && n.frame == body.frame }
+        func around(_ n: WebNode, inside: Bool) -> Int {
+            if isBody(n) || n.role == WebNode.skippedRole { return 0 }
+            if WebBoilerplate.structural(n, insideContent: inside) != nil || WebBoilerplate.byName(n) != nil { return 0 }
+            if n.role == "AXStaticText" { return n.value.count }
+            let nowInside = inside || n.subrole == "AXLandmarkMain" || n.subrole == "AXDocumentArticle"
+            return n.children.reduce(0) { $0 + around($1, inside: nowInside) }
+        }
+        guard Double(around(root, inside: false)) >= 0.3 * Double(root.textLength) else { return nil }
+        let isH1 = { (n: WebNode) in n.role == "AXHeading" && n.level == 1 }
+        if !body.contains(where: isH1), let h1 = find(root, isRoot: true, isH1).first {
+            body = WebNode(role: "AXGroup", children: [h1, body])
+        }
+        return body
     }
 
     /// Top-most nodes passing `test`, not looking inside embedded pages.
@@ -294,7 +335,10 @@ public enum ArticleExtractor {
                 return
             case "AXHeading":
                 flush()
-                let text = clean(n.title.isEmpty ? inlineText(n) : n.title)
+                // The heading's own text: its computed title can include buttons inside it
+                // ("phonon-40m Copy model name to clipboard Like 183").
+                let own = inlineText(n)
+                let text = clean(own.isEmpty ? n.title : own)
                 if !text.isEmpty {
                     blocks.append(Block(kind: .heading(max(1, min(6, n.level == 0 ? 2 : n.level))), text: text,
                                         y: n.frame?.minY, chars: text.count, refs: textRefs(n)))

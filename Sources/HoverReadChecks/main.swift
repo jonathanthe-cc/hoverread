@@ -330,6 +330,29 @@ check("align: accents and case", spans("CAFÉ crème brûlée", ["Café crème b
 
 check("aria label advertisement", WebBoilerplate.byName(G([], label: "Advertisement")), .ads)
 
+// Hugging Face style: main holds a tag header, a big data preview and the card (class "prose").
+let para = { (t: String) in WebNode(role: "AXGroup", children: [WebNode(role: "AXStaticText", value: t)]) }
+let hfPage = WebNode(role: "AXWebArea", children: [
+    WebNode(role: "AXGroup", subrole: "AXLandmarkMain", children: [
+        WebNode(role: "AXGroup", subrole: "AXSectionHeader", children: [
+            WebNode(role: "AXHeading", title: "Datasets: org / data Copy dataset name Like 151", level: 1,
+                    children: [WebNode(role: "AXStaticText", value: "Datasets: org / data")]),
+            para("Tasks: Text Generation Modalities: Text Formats: parquet"),
+        ]),
+        WebNode(role: "AXGroup", children: [para("Dataset Viewer")] + (1...30).map { para("row \($0): " + String(repeating: "sample web text ", count: 8)) }),
+        WebNode(role: "AXGroup", classes: ["prose", "hf-sanitized"], children: [
+            WebNode(role: "AXHeading", title: "Data card", level: 1, children: [WebNode(role: "AXStaticText", value: "Data card")]),
+            para(String(repeating: "This corpus is a filtered web dataset for pretraining. ", count: 12)),
+        ]),
+    ]),
+])
+let hf = ArticleExtractor.extract(hfPage)
+check("content body: reads the card, not the data preview", hf?.text.hasPrefix("# Data card\n\nThis corpus") == true && hf?.text.contains("row 1") == false, true)
+check("content body: says page extras were skipped", hf?.skipped.contains(.extras), true)
+check("heading: own text, not button labels", ArticleExtractor.extract(WebNode(role: "AXWebArea", children: [
+    WebNode(role: "AXGroup", subrole: "AXLandmarkMain", children: [hfPage.children[0].children[0].children[0], para(String(repeating: "Body text here. ", count: 20))])]))?.title,
+    "Datasets: org / data")
+
 // MARK: - Review cards
 
 let flexbox = """

@@ -14,7 +14,7 @@ swift run HoverReadChecks     # filter / table / chunking / WAV / review-card ch
 build/HoverRead.app/Contents/MacOS/HoverRead --self-test   # silent end-to-end speech check
 .build/debug/HoverRead --render-review /tmp/review          # review screens as PNGs (cards from /tmp/review/page.txt)
 ```
-Highlight text anywhere, or rest the pointer on a highlight, and a small bar offers **Speak**. **⌥⌘R** reads the selection on demand (falls back to ⌘C for apps like Zed). **⌃⌥A** takes just the page under the pointer in a PDF, or on a web page the section under the pointer. **⌘A** on a web page reads only the article, without menus, sidebars, ads or comments. **Esc** stops speech.
+Highlight text anywhere, or rest the pointer on a highlight, and a small bar offers **Speak**. **⌥⌘R** reads the selection on demand (falls back to ⌘C for apps like Zed). **⌃⌥A** takes just the page under the pointer in a PDF, or on a web page the section under the pointer. **⌃⌥W** reads the whole article of the front web page, without menus, sidebars, ads, comments or page extras like data previews, and without selecting anything. (⌘A still works too, but the browser highlights the whole page.) **Esc** stops speech.
 
 ## Features (planned)
 - Detects highlighted text under the pointer in any app (macOS Accessibility).

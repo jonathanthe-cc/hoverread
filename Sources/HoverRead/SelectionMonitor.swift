@@ -36,6 +36,8 @@ final class SelectionMonitor {
         hotKeys = [
             HotKey(keyCode: kVK_ANSI_R, modifiers: cmdKey | optionKey) { [weak self] in self?.readForHotkey() },
             HotKey(keyCode: kVK_ANSI_A, modifiers: controlKey | optionKey) { [weak self] in self?.readPage() },
+            // ⌃⌥W: the whole article of the front web page, without selecting (and highlighting) the page.
+            HotKey(keyCode: kVK_ANSI_W, modifiers: controlKey | optionKey) { [weak self] in self?.readArticle() },
         ]
 
         add(.mouseMoved) { [weak self] _ in self?.scheduleHover() }
