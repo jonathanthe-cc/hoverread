@@ -719,6 +719,10 @@ check("skim: batches cover every block once", Skim.batches(budgetBlocks, maxChar
 let heuristic = Skim.heuristicPicks(skimBlocks, title: "Basic concepts of flexbox", length: .standard)
 check("skim: picker without a model picks body blocks only", !heuristic.blocks.isEmpty && heuristic.blocks.allSatisfy { skimBlocks[$0].kind != .heading }, true)
 var wideAligner = TextAligner(source: "Intro words here. " + String(repeating: "filler text goes on and on ", count: 300) + "The main axis is defined by flex-direction.", window: .max)
+var wideAligner2 = TextAligner(source: "Intro words here. " + String(repeating: "filler text goes on and on ", count: 300) + "The main axis is defined by flex-direction.", window: .max)
+check("aligner: a wide window finds a first passage, then one far ahead (no overflow)",
+      [wideAligner2.locate("Intro words here.") != nil, wideAligner2.locate("The main axis is defined by flex-direction.") != nil, wideAligner2.locate("Not on the page at all, really.") == nil],
+      [true, true, true])
 check("aligner: a wide window finds a passage far ahead", wideAligner.locate("The main axis is defined by flex-direction.") != nil, true)
 var narrowAligner = TextAligner(source: "Intro words here. " + String(repeating: "filler text goes on and on ", count: 300) + "The main axis is defined by flex-direction.")
 check("aligner: the default window stays near", narrowAligner.locate("The main axis is defined by flex-direction.") == nil, true)

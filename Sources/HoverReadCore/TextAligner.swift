@@ -27,7 +27,8 @@ public struct TextAligner {
     public mutating func locate(_ spoken: String) -> Range<Int>? {
         let words = Self.tokenize(spoken).map(\.0)
         guard !words.isEmpty, cursor < tokens.count else { return nil }
-        let limit = min(tokens.count, cursor + window)
+        // `window` may be `.max` (look through the rest): add without overflowing.
+        let limit = cursor + min(window, tokens.count - cursor)
 
         // Start: the first leading word found together with the word after it (a bigram),
         // else a leading word found alone, if it is distinctive enough.
