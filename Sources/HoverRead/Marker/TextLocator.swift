@@ -22,6 +22,7 @@ final class TextLocator: @unchecked Sendable {
     private(set) var alignText = ""
     private var pieceRanges: [(element: AXUIElement, range: Range<Int>)] = []
     private var prepared = false
+    private let lock = NSLock()
 
     init(_ source: Source, container: AXUIElement) {
         self.source = source
@@ -30,6 +31,7 @@ final class TextLocator: @unchecked Sendable {
 
     /// Builds the text to align against. Can take a moment for web selections; call off the main thread.
     func prepare() {
+        lock.lock(); defer { lock.unlock() }
         guard !prepared else { return }
         prepared = true
         switch source {
@@ -79,6 +81,32 @@ final class TextLocator: @unchecked Sendable {
         guard let window = Self.element(container, kAXWindowAttribute), let w = Self.frame(window) else { return f }
         let clipped = f.intersection(w)
         return clipped.isNull ? nil : clipped
+    }
+
+    /// Whether the page or text view this text came from is what its app shows right now: the app
+    /// is in front, the text's window is its focused window, and the middle of the text's visible
+    /// area hit-tests into it (another browser tab in the same window doesn't).
+    func isShowing() -> Bool {
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(container, &pid) == .success,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
+        var role: CFTypeRef?
+        if AXUIElementCopyAttributeValue(container, kAXRoleAttribute as CFString, &role) == .invalidUIElement { return false }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.3)
+        if let window = Self.element(container, kAXWindowAttribute), let focused = Self.element(app, kAXFocusedWindowAttribute),
+           !CFEqual(window, focused) { return false }
+        guard let visible = visibleFrame(), visible.width > 4, visible.height > 4 else { return false }
+        // Hit-test the app itself, not the system: our own marker window may be over that point.
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(visible.midX), Float(visible.midY), &hit) == .success,
+              var el = hit else { return true } // can't tell: keep showing
+        for _ in 0..<120 {
+            if CFEqual(el, container) { return true }
+            guard let parent = Self.element(el, kAXParentAttribute) else { return false }
+            el = parent
+        }
+        return false
     }
 
     /// Scrolls the page so the start of `range` is in view.

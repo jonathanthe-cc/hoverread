@@ -14,6 +14,15 @@ final class ActionBarModel: ObservableObject {
     @Published var tableStyle: HoverReadCore.TableStyle = .withHeaders
     /// What happened when you saved the selection for review, shown on the cards button for a moment.
     @Published var reviewNote: String?
+    /// A line under the buttons: "Skimming with Apple Intelligence…", or what went wrong.
+    @Published var status: String?
+    @Published var busy = false
+
+    /// Long enough for a skim to save time, and not a skim already.
+    var canSkim: Bool {
+        guard let sel = selection else { return false }
+        return sel.skim == nil && sel.text.split(whereSeparator: \.isWhitespace).count >= 200
+    }
 
     /// The reading plan, one spoken part per line, so you can see how it will be phrased.
     var preview: String {
@@ -42,6 +51,8 @@ final class ActionBar {
     var onSaveForReview: (CapturedSelection) -> String = { _ in "" }
     /// Called when you press Speak, so listening to an article can make it a lesson.
     var onSpeak: (CapturedSelection) -> Void = { _ in }
+    /// Smart skim of the selection.
+    var onSkim: (CapturedSelection) -> Void = { _ in }
 
     init(speech: SpeechController) {
         self.speech = speech
@@ -64,6 +75,7 @@ final class ActionBar {
                                  },
                                  onStop: { [weak self] in self?.speech.stop() },
                                  onSaveForReview: { [weak self] in self?.saveForReview() },
+                                 onSkim: { [weak self] in if let sel = self?.model.selection { self?.onSkim(sel) } },
                                  onResize: { [weak self] in self?.fitToContent() })
         panel.contentView = FirstClickHostingView(rootView: view)
     }
@@ -75,6 +87,8 @@ final class ActionBar {
         model.selection = selection
         model.showPreview = false
         model.reviewNote = nil
+        model.status = nil
+        model.busy = false
         model.tableStyle = speech.voices.tableStyle
         model.language = TextChunker.language(of: SmartFilter.apply(String(selection.text.prefix(2000)), mode: .smart))
         fitToContent(anchorAtPointer: true)
@@ -91,8 +105,10 @@ final class ActionBar {
 
     func speak() {
         guard let text = model.selection?.text else { return }
-        speech.speak(text, filter: model.filter, locator: model.selection?.locator)
-        if let sel = model.selection { onSpeak(sel) }
+        let sel = model.selection
+        speech.speak(text, filter: model.filter, locator: sel?.locator,
+                     title: sel?.pageTitle ?? sel?.label ?? sel?.appName, isSkim: sel?.skim != nil)
+        if let sel { onSpeak(sel) }
     }
 
     private func saveForReview() {
@@ -120,6 +136,13 @@ final class ActionBar {
         panel.setFrame(CGRect(origin: origin, size: size), display: true)
     }
 
+    /// Shows a status line under the buttons (nil removes it).
+    func setStatus(_ text: String?, busy: Bool = false) {
+        model.status = text
+        model.busy = busy
+        DispatchQueue.main.async { self.fitToContent() }
+    }
+
     /// Hides the bar once the pointer has been away from both the bar and the highlight for a moment.
     private func startWatchingPointer() {
         watchTimer?.invalidate()
@@ -138,13 +161,13 @@ final class ActionBar {
         if near { awaySince = nil; return }
         let since = awaySince ?? Date()
         awaySince = since
-        let grace: TimeInterval = model.showPreview ? 4 : 1.5
+        let grace: TimeInterval = model.showPreview || model.busy ? 4 : (model.status != nil ? 3 : 1.5)
         if Date().timeIntervalSince(since) > grace { hide() }
     }
 }
 
 /// Lets the first click on a button act even though the panel never becomes key.
-private final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
+final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
@@ -156,6 +179,7 @@ private struct ActionBarView: View {
     let onVoiceChange: () -> Void
     let onStop: () -> Void
     let onSaveForReview: () -> Void
+    let onSkim: () -> Void
     let onResize: () -> Void
 
     var body: some View {
@@ -190,6 +214,11 @@ private struct ActionBarView: View {
                     BarButton(title: nil, symbol: "rectangle.stack.badge.plus",
                               help: "Save for review: makes flashcards from this and reminds you to review them", action: onSaveForReview)
                 }
+                if model.canSkim {
+                    BarButton(title: nil, symbol: "sparkles",
+                              help: "Smart skim (⌃⌥S): pick the passages worth reading, mark them on the page and read just those", action: onSkim)
+                        .disabled(model.busy)
+                }
                 BarButton(title: nil, symbol: model.showPreview ? "chevron.up" : "text.alignleft",
                           help: "Preview what will be spoken") {
                     model.showPreview.toggle()
@@ -197,6 +226,20 @@ private struct ActionBarView: View {
                 }
             }
             .padding(4)
+
+            if let status = model.status {
+                Divider()
+                HStack(spacing: 6) {
+                    if model.busy { ProgressView().controlSize(.mini) }
+                    Text(status)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(width: 304, alignment: .leading)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+            }
 
             if model.showPreview {
                 Divider()
@@ -238,7 +281,7 @@ private struct ActionBarView: View {
 
 /// The sentence being read, with the current word marked, how far through the text it is,
 /// and buttons to skip sections and change speed.
-private struct NowReading: View {
+struct NowReading: View {
     @ObservedObject var speech: SpeechController
     @ObservedObject var voices: VoiceSettings
 
@@ -300,7 +343,7 @@ private struct NowReading: View {
     }
 }
 
-private struct BarButton: View {
+struct BarButton: View {
     let title: String?
     let symbol: String
     var help: String? = nil

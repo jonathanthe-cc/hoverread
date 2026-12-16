@@ -10,6 +10,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var speech: SpeechController!
     private var bar: ActionBar!
     private var marker: ReadingMarker!
+    private var transcript: TranscriptPlayer!
+    /// What is being read (or was read last): for saving and copying from the mini player.
+    private var reading: CapturedSelection?
+    private var skimTask: Task<Void, Never>?
     private var review: ReviewCenter!
     private var cancellables = Set<AnyCancellable>()
     private var trustTimer: Timer?
@@ -40,6 +44,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         get { defaults.object(forKey: "markerFollows") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "markerFollows"); marker.follows = newValue }
     }
+    private var skimEngine: SkimEngine {
+        get { SkimEngine(rawValue: defaults.string(forKey: "skimEngine") ?? "") ?? SkimEngine.defaultEngine }
+        set { defaults.set(newValue.rawValue, forKey: "skimEngine") }
+    }
+    private var skimLength: Skim.Length {
+        get { Skim.Length(rawValue: defaults.string(forKey: "skimLength") ?? "") ?? .standard }
+        set { defaults.set(newValue.rawValue, forKey: "skimLength") }
+    }
+    private var skimReadsAloud: Bool {
+        get { defaults.object(forKey: "skimReadsAloud") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "skimReadsAloud") }
+    }
     private var filterMode: FilterMode {
         get { FilterMode(rawValue: defaults.string(forKey: "filterMode") ?? "") ?? .smart }
         set { defaults.set(newValue.rawValue, forKey: "filterMode"); bar.model.filter = newValue }
@@ -61,7 +77,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .tooShort: return "Too short for cards"
             }
         }
-        bar.onSpeak = { [weak self] sel in self?.review.listening(to: sel) }
+        bar.onSpeak = { [weak self] sel in
+            self?.reading = sel
+            self?.review.listening(to: sel)
+        }
+        bar.onSkim = { [weak self] sel in self?.skim(sel) }
+        transcript = TranscriptPlayer(speech: speech)
+        transcript.onSave = { [weak self] in self?.saveReadingForReview() ?? "" }
+        transcript.onCopy = { [weak self] in self?.copyReadingAsNote() ?? "" }
+        transcript.summaryForReading = { [weak self] in self?.reading?.skim?.summary }
         obsidian = ObsidianSync(review: review)
         review.onChange = { [weak self] in self?.obsidian.scheduleSync() }
         api = LocalAPI { [weak self] request in await self?.handleAPI(request) ?? (500, ["error": "Not ready"]) }
@@ -97,7 +121,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             MainActor.assumeIsolated {
                 self?.speech.stop()
                 self?.bar.hide()
+                self?.skimTask?.cancel()
+                self?.marker.clearSkim()
             }
+        }
+        monitor.onSkim = { [weak self] sel in
+            MainActor.assumeIsolated { self?.skim(sel) }
         }
         monitor.onClipboard = { [weak self] in
             MainActor.assumeIsolated { self?.readClipboard() }
@@ -153,6 +182,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("Read page or section under pointer (⌃⌥A)", #selector(readPage)))
         menu.addItem(item("Read article in front window (⌃⌥W)", #selector(readArticle)))
         menu.addItem(item("Read clipboard", #selector(readClipboardItem)))
+        menu.addItem(item("Skim the page in front window (⌃⌥S)", #selector(skimFront)))
+        addSkimMenu(to: menu)
         if exportTask != nil {
             menu.addItem(item("Stop saving audio (\(Int((exportProgress ?? 0) * 100))%)", #selector(cancelExport)))
         } else {
@@ -189,6 +220,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         follow.indentationLevel = 1
         follow.isEnabled = showMarker
         menu.addItem(follow)
+        if marker.hasSkim {
+            let clear = item("Clear skim highlights (Esc)", #selector(clearSkim))
+            clear.indentationLevel = 1
+            menu.addItem(clear)
+        }
+        let player = item("Show transcript in a mini player", #selector(toggleTranscript))
+        player.state = transcript.isEnabled ? .on : .off
+        player.toolTip = "A floating window with the text being read in large type. It stays put when you switch tabs or apps."
+        menu.addItem(player)
 
         let filterItem = NSMenuItem(title: "Speech filter", action: nil, keyEquivalent: "")
         let filterMenu = NSMenu()
@@ -212,6 +252,128 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(item("Quit HoverRead", #selector(quit), key: "q"))
     }
+
+    // MARK: - Smart skim
+
+    private func addSkimMenu(to menu: NSMenu) {
+        let top = NSMenuItem(title: "Smart skim", action: nil, keyEquivalent: "")
+        top.indentationLevel = 1
+        let sub = NSMenu()
+        sub.addItem(NSMenuItem.sectionHeader(title: "Passages picked by"))
+        let apple = AppleCardWriter.status
+        for engine in SkimEngine.allCases {
+            let i = item(engine.title, #selector(chooseSkimEngine(_:)))
+            i.representedObject = engine.rawValue
+            i.state = skimEngine == engine ? .on : .off
+            if engine == .apple, case .unavailable(let why) = apple { i.isEnabled = false; i.toolTip = why }
+            sub.addItem(i)
+        }
+        sub.addItem(.separator())
+        sub.addItem(NSMenuItem.sectionHeader(title: "Length"))
+        for length in Skim.Length.allCases {
+            let i = item(length.title, #selector(chooseSkimLength(_:)))
+            i.representedObject = length.rawValue
+            i.state = skimLength == length ? .on : .off
+            sub.addItem(i)
+        }
+        sub.addItem(.separator())
+        let aloud = item("Read the passages aloud when ready", #selector(toggleSkimAloud))
+        aloud.state = skimReadsAloud ? .on : .off
+        sub.addItem(aloud)
+        top.submenu = sub
+        menu.addItem(top)
+    }
+
+    @objc private func skimFront() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.monitor.skimPage() }
+    }
+    @objc private func clearSkim() { marker.clearSkim() }
+    @objc private func toggleSkimAloud() { skimReadsAloud.toggle() }
+    @objc private func chooseSkimEngine(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let e = SkimEngine(rawValue: raw) { skimEngine = e }
+    }
+    @objc private func chooseSkimLength(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let l = Skim.Length(rawValue: raw) { skimLength = l }
+    }
+
+    /// Asks the chosen model which passages of `sel` are worth reading, marks them on the page,
+    /// and reads just those (they can then be saved for review or copied as a note).
+    private func skim(_ sel: CapturedSelection) {
+        guard sel.skim == nil else { return }
+        lastSelection = sel
+        skimTask?.cancel()
+        speech.stop()
+        marker.clearSkim()
+        let engine = skimEngine, length = skimLength
+        let resolved = engine == .auto && !AppleCardWriter.isAvailable ? SkimEngine.onDevice : engine
+        bar.show(sel)
+        bar.setStatus("Skimming with \(resolved.shortName)…", busy: true)
+        let title = sel.pageTitle ?? sel.windowTitle
+        skimTask = Task { [weak self] in
+            do {
+                let outcome = try await SkimWriter.skim(title: title, text: sel.text, length: length, engine: engine)
+                guard let self, !Task.isCancelled else { return }
+                self.showSkim(outcome, of: sel)
+            } catch is CancellationError {
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                self.bar.setStatus(error.localizedDescription)
+            }
+        }
+    }
+
+    private func showSkim(_ outcome: SkimWriter.Outcome, of sel: CapturedSelection) {
+        let result = outcome.result
+        guard !result.passages.isEmpty else { bar.setStatus("Nothing stood out to skim. Read it all instead."); return }
+        var skimmed = sel
+        skimmed.text = result.text
+        skimmed.skim = result
+        skimmed.label = result.label
+        skimmed.section = sel.section.map { "\($0) (skim)" } ?? "Skim"
+        skimmed.detail = [result.summary, outcome.note].compactMap { $0 }.joined(separator: "\n")
+        lastSelection = skimmed
+        if showMarker, let locator = sel.locator { marker.showSkim(result.passages.map(\.text), locator: locator) }
+        bar.show(skimmed)
+        bar.setStatus(outcome.note ?? result.summary.map { "In short: \($0)" }
+                      ?? "Picked by \(outcome.engine.shortName). Marked in green on the page.")
+        if skimReadsAloud { bar.speak() }
+    }
+
+    // MARK: - Mini player: save and copy
+
+    /// The selection being read, or one made from the last reading's text.
+    private var currentReading: CapturedSelection? {
+        if let reading, reading.text == speech.lastRequest?.raw || speech.lastRequest == nil { return reading }
+        guard let r = speech.lastRequest else { return nil }
+        return CapturedSelection(text: r.raw, bounds: nil, appName: "HoverRead", bundleID: nil, pid: 0,
+                                 windowTitle: r.title, source: .clipboard, label: r.title)
+    }
+
+    private func saveReadingForReview() -> String {
+        guard let sel = currentReading else { return "" }
+        switch review.add(sel, automatic: false) {
+        case .added: return "Saved for review"
+        case .alreadySaved: return "Already in reviews"
+        case .tooShort: return "Too short for cards"
+        }
+    }
+
+    /// Copies the reading as Markdown: a skim's passages quoted under their headings, with the link.
+    private func copyReadingAsNote() -> String {
+        guard let sel = currentReading else { return "" }
+        let title = sel.pageTitle ?? sel.windowTitle ?? sel.label
+        let note: String
+        if let skim = sel.skim {
+            note = Skim.markdown(skim, title: title, url: sel.url)
+        } else {
+            note = "# \(title ?? "From HoverRead")\n" + (sel.url.map { "\n<\($0)>\n" } ?? "") + "\n" + MathTeX.markdown(sel.text) + "\n"
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(note, forType: .string)
+        return "Copied as Markdown"
+    }
+
+    @objc private func toggleTranscript() { transcript.isEnabled.toggle() }
 
     // MARK: - Review
 
@@ -620,7 +782,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func speakLast() {
         guard let sel = lastSelection else { return }
-        speech.speak(sel.text, filter: filterMode, locator: sel.locator)
+        reading = sel
+        speech.speak(sel.text, filter: filterMode, locator: sel.locator,
+                     title: sel.pageTitle ?? sel.label ?? sel.appName, isSkim: sel.skim != nil)
     }
 
     @objc private func stopSpeaking() { speech.stop() }

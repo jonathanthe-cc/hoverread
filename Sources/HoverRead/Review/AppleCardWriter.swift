@@ -72,6 +72,21 @@ enum AppleCardWriter {
         throw Failure.unavailable(statusText)
     }
 
+    /// Smart skim picks for one batch of numbered blocks, as `{"summary", "picks": [{"block", "why"}]}`.
+    static func skimJSON(instructions: String, prompt: String, maxPicks: Int) async throws -> [String: Any] {
+        #if canImport(FoundationModels)
+        if #available(macOS 26, *) {
+            guard case .available = status else { throw Failure.unavailable(statusText) }
+            let session = LanguageModelSession(instructions: instructions)
+            let response = try await session.respond(to: prompt, schema: try skimSchema(maxPicks: maxPicks),
+                                                     options: GenerationOptions(temperature: 0.2))
+            guard let json = object(response.content.jsonString) else { throw Failure.unusable }
+            return json
+        }
+        #endif
+        throw Failure.unavailable(statusText)
+    }
+
     private static var statusText: String {
         if case .unavailable(let why) = status { return why }
         return ""
@@ -112,6 +127,22 @@ enum AppleCardWriter {
             P(name: "explain", schema: explain),
         ])
         return try GenerationSchema(root: deck, dependencies: [])
+    }
+
+    @available(macOS 26, *)
+    private static func skimSchema(maxPicks: Int) throws -> GenerationSchema {
+        typealias P = DynamicGenerationSchema.Property
+        let pick = DynamicGenerationSchema(name: "Pick", properties: [
+            P(name: "block", description: "The block's number", schema: DynamicGenerationSchema(type: Int.self)),
+            P(name: "why", description: "A few words on what it gives the reader", schema: DynamicGenerationSchema(type: String.self)),
+        ])
+        let root = DynamicGenerationSchema(name: "Skim", properties: [
+            P(name: "summary", description: "One or two plain sentences on what the page is about",
+              schema: DynamicGenerationSchema(type: String.self)),
+            P(name: "picks", description: "Most important first",
+              schema: DynamicGenerationSchema(arrayOf: pick, minimumElements: 1, maximumElements: max(1, maxPicks))),
+        ])
+        return try GenerationSchema(root: root, dependencies: [])
     }
 
     @available(macOS 26, *)

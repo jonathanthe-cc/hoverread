@@ -108,13 +108,16 @@ public enum QuestionGenerator {
 
     static func parse(_ text: String) -> Document {
         var doc = Document()
-        var inCode = false
+        var inCode = false, inMath = false
         var section = 0
         var heading: String?
         var index = 0
         for raw in text.components(separatedBy: .newlines) {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("```") { inCode.toggle(); continue }
+            // Formulas make no cards: `$$` blocks are skipped, and sentences with inline maths below.
+            if inMath { if line.hasSuffix("$$") { inMath = false }; continue }
+            if line.hasPrefix("$$") { inMath = !(line.count > 4 && line.hasSuffix("$$")); continue }
             if inCode || line.isEmpty || line.hasPrefix("|") { continue }
             if line.hasPrefix("#") {
                 let h = line.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)
@@ -126,6 +129,7 @@ public enum QuestionGenerator {
             for s in TextChunker.sentences(String(body), maxLength: 400) {
                 let words = s.split(whereSeparator: \.isWhitespace).count
                 guard (6...45).contains(words), !s.hasSuffix("?"), !s.contains("://"),
+                      !s.contains("$") || NonSpeech.markInlineLatex(s) == s,
                       let first = s.first, first.isLetter || first.isNumber || first == "\"" || first == "“" else { continue }
                 let letters = s.filter { $0.isLetter }.count
                 guard Double(letters) / Double(s.count) > 0.6 else { continue }

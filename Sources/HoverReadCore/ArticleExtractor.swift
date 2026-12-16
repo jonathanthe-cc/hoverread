@@ -178,7 +178,7 @@ public struct Article: Sendable {
 /// densest block), drops what isn't reading matter, and keeps its structure for the speech planner.
 public enum ArticleExtractor {
     struct Block {
-        enum Kind: Equatable { case heading(Int), paragraph, listItem, table, code }
+        enum Kind: Equatable { case heading(Int), paragraph, listItem, table, code, formula }
         var kind: Kind
         var text: String
         var y: CGFloat?
@@ -207,8 +207,8 @@ public enum ArticleExtractor {
         blocks = dropLinkLists(blocks, tally: &tally)
         blocks = dropBoilerplateSections(blocks, tally: &tally)
         blocks = dropEmptySections(blocks)
-        blocks = blocks.enumerated().filter { i, b in i == 0 || b.text != blocks[i - 1].text || b.kind == .code }.map(\.1)
-        guard blocks.contains(where: { $0.kind != .code && !$0.text.isEmpty }) else { return nil }
+        blocks = blocks.enumerated().filter { i, b in i == 0 || b.text != blocks[i - 1].text || b.kind == .code || b.kind == .formula }.map(\.1)
+        guard blocks.contains(where: { $0.kind != .code && $0.kind != .formula && !$0.text.isEmpty }) else { return nil }
 
         let title = blocks.first(where: { $0.kind == .heading(1) })?.text
         var section: String?
@@ -217,7 +217,7 @@ public enum ArticleExtractor {
             blocks = Array(blocks[range])
         }
         let text = render(blocks)
-        let words = blocks.filter { $0.kind != .code }.reduce(0) { $0 + $1.text.split(whereSeparator: \.isWhitespace).count }
+        let words = blocks.filter { $0.kind != .code && $0.kind != .formula }.reduce(0) { $0 + $1.text.split(whereSeparator: \.isWhitespace).count }
         return Article(text: text, title: title, section: section, words: words, skipped: tally.order,
                        sourceRefs: blocks.flatMap(\.refs))
     }
@@ -389,6 +389,20 @@ public enum ArticleExtractor {
                 blocks.append(Block(kind: .code, text: "", y: n.frame?.minY))
                 return
             }
+            // Maths (MathML, KaTeX, MathJax): a word inside a sentence, a skipped block on its own line.
+            if isMath(n) {
+                // Inline when it sits on the line of the text before it (or positions are unknown).
+                let inline = !isDisplayMath(n) && (isInline(n) || (!pieces.isEmpty && (n.frame == nil || pieces.last?.frame == nil)))
+                // Kept as LaTeX, so notes show the formula; the voice says "formula" or skips it.
+                let tex = MathTeX.latex(from: n)
+                if inline {
+                    pieces.append((" " + (tex.isEmpty ? NonSpeech.inlineFormula : "$\(tex)$") + " ", n.frame, inLink, -1))
+                } else {
+                    flush()
+                    blocks.append(Block(kind: .formula, text: tex, y: n.frame?.minY))
+                }
+                return
+            }
             // Footnote markers like ¹ or [3] that link to the notes.
             if n.subrole == "AXSuperscriptStyleGroup", n.contains(where: { $0.role == "AXLink" }) { return }
 
@@ -415,6 +429,19 @@ public enum ArticleExtractor {
             // A group that starts on the line the previous text is on, and is about one line high.
             guard let f = n.frame, let last = pieces.last?.frame, f.height > 0 else { return false }
             return f.minY < last.maxY - 1 && f.minX >= last.minX - 1 && f.height <= max(last.height, 12) * 1.6 + 2
+        }
+
+        static let mathClasses: Set<String> = ["katex", "katex-display", "MathJax", "MathJax_Display", "MathJax_Preview",
+                                               "mjx-container", "mwe-math-element", "math-container"]
+
+        func isMath(_ n: WebNode) -> Bool {
+            n.subrole == "AXDocumentMath" || n.role == "AXMath" || n.roleDescription.lowercased() == "math"
+                || n.classes.contains(where: Self.mathClasses.contains)
+        }
+
+        func isDisplayMath(_ n: WebNode) -> Bool {
+            n.classes.contains { ["katex-display", "MathJax_Display", "mwe-math-fallback-image-display"].contains($0) }
+                || n.title.contains("display=\"block\"")
         }
 
         func isCodeBlock(_ n: WebNode) -> Bool {
@@ -614,6 +641,7 @@ public enum ArticleExtractor {
                 out.append(t.last.map { $0.isLetter || $0.isNumber || $0 == ")" } == true ? t + "." : t)
             case .table: out.append(b.text)
             case .code: out.append("```\n```")
+            case .formula: out.append(b.text.isEmpty ? NonSpeech.displayFormula : "$$\n\(b.text)\n$$")
             }
         }
         return out.joined(separator: "\n\n")
