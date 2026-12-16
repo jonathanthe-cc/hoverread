@@ -22,6 +22,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         get { defaults.object(forKey: "selectAllEnabled") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "selectAllEnabled"); monitor.selectAllEnabled = newValue }
     }
+    private var articleOnSelectAll: Bool {
+        get { defaults.object(forKey: "articleOnSelectAll") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "articleOnSelectAll"); monitor.articleOnSelectAll = newValue }
+    }
     private var filterMode: FilterMode {
         get { FilterMode(rawValue: defaults.string(forKey: "filterMode") ?? "") ?? .smart }
         set { defaults.set(newValue.rawValue, forKey: "filterMode"); bar.model.filter = newValue }
@@ -51,6 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         monitor.hoverEnabled = hoverEnabled
         monitor.selectAllEnabled = selectAllEnabled
+        monitor.articleOnSelectAll = articleOnSelectAll
         monitor.onSelection = { [weak self] sel, trigger in
             MainActor.assumeIsolated { self?.handle(sel, trigger) }
         }
@@ -103,7 +108,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(speakItem)
         }
         menu.addItem(item("Read selection now (⌥⌘R)", #selector(readNow)))
-        menu.addItem(item("Read this page (⌃⌥A)", #selector(readPage)))
+        menu.addItem(item("Read page or section under pointer (⌃⌥A)", #selector(readPage)))
+        menu.addItem(item("Read article in front window", #selector(readArticle)))
         menu.addItem(.separator())
 
         let hover = item("Show actions on hover", #selector(toggleHover))
@@ -112,6 +118,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let selectAll = item("Show actions after Select All (⌘A / ⌃A)", #selector(toggleSelectAll))
         selectAll.state = selectAllEnabled ? .on : .off
         menu.addItem(selectAll)
+        let article = item("On web pages, Select All reads only the article", #selector(toggleArticleOnSelectAll))
+        article.state = articleOnSelectAll ? .on : .off
+        article.indentationLevel = 1
+        menu.addItem(article)
 
         let filterItem = NSMenuItem(title: "Speech filter", action: nil, keyEquivalent: "")
         let filterMenu = NSMenu()
@@ -277,6 +287,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func toggleSelectAll() { selectAllEnabled.toggle() }
+    @objc private func toggleArticleOnSelectAll() { articleOnSelectAll.toggle() }
+
+    @objc private func readArticle() {
+        // After the menu closes, so the front window is the reader's page again.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.monitor.readArticle() }
+    }
 
     @objc private func chooseFilter(_ sender: NSMenuItem) {
         if let raw = sender.representedObject as? String, let mode = FilterMode(rawValue: raw) { filterMode = mode }

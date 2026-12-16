@@ -17,6 +17,8 @@ final class SelectionMonitor {
 
     var hoverEnabled = true
     var selectAllEnabled = true
+    /// Select All on a web page reads its article (no menus, sidebars, comments or ads).
+    var articleOnSelectAll = true
     var dwell: TimeInterval = 0.35
 
     private let reader = SelectionReader()
@@ -73,12 +75,30 @@ final class SelectionMonitor {
     /// Reads the current selection on demand (menu item), with the ⌘C fallback.
     func readNow() { readForHotkey() }
 
-    /// ⌃⌥A: the whole page under the pointer (PDFs), or the visible text of the document.
+    /// ⌃⌥A: the page under the pointer (PDFs), the section under the pointer (web pages),
+    /// or the visible text of the document. Runs off the main thread: copying a page's tree can take a second.
     func readPage() {
         guard AXIsProcessTrusted() else { return }
         dwellWork?.cancel()
-        if case .selection(let sel) = reader.readPage(at: Self.pointerAX()) {
-            onSelection?(sel, .page)
+        let point = Self.pointerAX()
+        let reader = reader
+        DispatchQueue.global(qos: .userInitiated).async {
+            let outcome = reader.readPage(at: point)
+            DispatchQueue.main.async { [weak self] in
+                if case .selection(let sel) = outcome { self?.onSelection?(sel, .page) }
+            }
+        }
+    }
+
+    /// The whole article of the web page in the front window (menu item).
+    func readArticle() {
+        guard AXIsProcessTrusted() else { return }
+        let reader = reader
+        DispatchQueue.global(qos: .userInitiated).async {
+            let outcome = reader.readFrontArticle()
+            DispatchQueue.main.async { [weak self] in
+                if case .selection(let sel) = outcome { self?.onSelection?(sel, .page) }
+            }
         }
     }
 
@@ -113,18 +133,29 @@ final class SelectionMonitor {
         let delay = attempt == 0 ? mouseUpDelays[0] : mouseUpDelays[attempt] - mouseUpDelays[attempt - 1]
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, generation == self.mouseUpGeneration else { return } // a newer selection started
-            let outcome = trigger == .selectAll
-                ? self.reader.readFocused(restoreTables: true)
-                : self.reader.read(at: point, restoreTables: true)
-            switch outcome {
-            case .selection(let sel):
-                self.onSelection?(sel, trigger)
-            case .secure:
-                return
-            case .nothing:
-                if attempt + 1 < self.mouseUpDelays.count {
-                    self.readWithRetries(trigger, at: point, attempt: attempt + 1, generation: generation)
+            if trigger == .selectAll {
+                // Off the main thread: on a web page this copies the page's tree to find the article.
+                let reader = self.reader, article = self.articleOnSelectAll
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let outcome = reader.readFocused(restoreTables: true, articleOnWeb: article)
+                    DispatchQueue.main.async { self.handle(outcome, trigger, point: point, attempt: attempt, generation: generation) }
                 }
+            } else {
+                self.handle(self.reader.read(at: point, restoreTables: true), trigger, point: point, attempt: attempt, generation: generation)
+            }
+        }
+    }
+
+    private func handle(_ outcome: SelectionReader.Outcome, _ trigger: Trigger, point: CGPoint, attempt: Int, generation: Int) {
+        guard generation == mouseUpGeneration else { return }
+        switch outcome {
+        case .selection(let sel):
+            onSelection?(sel, trigger)
+        case .secure:
+            return
+        case .nothing:
+            if attempt + 1 < mouseUpDelays.count {
+                readWithRetries(trigger, at: point, attempt: attempt + 1, generation: generation)
             }
         }
     }

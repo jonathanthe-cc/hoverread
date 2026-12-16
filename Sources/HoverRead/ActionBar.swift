@@ -149,8 +149,12 @@ private struct ActionBarView: View {
                     Text(label)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 190, alignment: .leading)
                         .padding(.leading, 6)
                         .padding(.trailing, 2)
+                        .help(model.selection?.detail ?? label)
                 }
                 if speech.isSpeaking {
                     BarButton(title: "Stop", symbol: "stop.fill", action: onStop)
@@ -178,6 +182,14 @@ private struct ActionBarView: View {
                         .padding(8)
                 }
                 .frame(width: 320, height: 140)
+                if let detail = model.selection?.detail {
+                    Text(detail)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 304, alignment: .leading)
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 2)
+                }
                 if let sel = model.selection {
                     Text("\(sel.appName) · \(sel.source == .clipboard ? "via ⌘C" : "via Accessibility") · \(VoiceSettings.languageNames[model.language] ?? model.language) · \(model.filter.rawValue) filter")
                         .font(.system(size: 10))

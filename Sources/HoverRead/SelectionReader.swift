@@ -16,6 +16,8 @@ struct CapturedSelection {
     var source: Source
     /// What was captured when it isn't a highlight, e.g. "Page 2 of 3" or "Visible text".
     var label: String? = nil
+    /// A longer note, e.g. what an article read left out ("Skipped navigation, comments, ads").
+    var detail: String? = nil
 }
 
 /// Reads the selected text under a screen point through the Accessibility API.
@@ -62,7 +64,8 @@ final class SelectionReader {
     }
 
     /// The selection in the frontmost app's focused element, wherever the pointer is (for Select All).
-    func readFocused(restoreTables: Bool) -> Outcome {
+    /// `articleOnWeb`: Select All in a web page (not in a text field) reads the page's article instead.
+    func readFocused(restoreTables: Bool, articleOnWeb: Bool = false) -> Outcome {
         guard let front = NSWorkspace.shared.frontmostApplication,
               front.processIdentifier != ownPID else { return .nothing }
         let pid = front.processIdentifier
@@ -71,8 +74,15 @@ final class SelectionReader {
         guard let focused = axElement(app, kAXFocusedUIElementAttribute) else { return .nothing }
         if isSecure(focused) { return .secure }
         guard let (text, bounds) = searchUp(from: focused), !text.isEmpty else { return .nothing }
+        if articleOnWeb, !editableRoles.contains(string(focused, kAXRoleAttribute) ?? ""),
+           let web = outermostWebArea(from: focused),
+           case .selection(let article) = readArticle(web, pid: pid, sectionAt: nil) {
+            return .selection(article)
+        }
         return capture(text, bounds: bounds, element: focused, pid: pid, restoreTables: restoreTables)
     }
+
+    private let editableRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
 
     /// Table restoration is skipped for very long selections (e.g. Select All on a whole page),
     /// where matching every cell against the text would be slow.
@@ -140,7 +150,15 @@ final class SelectionReader {
         if let window, let page = mostVisiblePage(in: window) {
             return pageOutcome(page, pid: pid)
         }
-        // 3. No pages: the visible text of the text view or web page under the pointer.
+        // 3. A web page: its article, or just the section under the pointer.
+        let webFromHit = hit.flatMap { outermostWebArea(from: $0) }
+        if let web = webFromHit ?? window.flatMap({ largestWebArea(in: $0) }) {
+            let overContent = webFromHit != nil && hit.map { ancestor(of: $0, where: isPageChrome) == nil } == true
+            if case .selection(let sel) = readArticle(web, pid: pid, sectionAt: overContent ? point.y : nil) {
+                return .selection(sel)
+            }
+        }
+        // 4. The visible text of the text view or web page under the pointer.
         if let h = hit ?? window, let (text, frame) = visibleText(near: h), !text.isEmpty {
             return capture(text, bounds: frame, element: h, pid: pid, restoreTables: false, label: "Visible text")
         }
@@ -150,6 +168,7 @@ final class SelectionReader {
     private func isPage(_ el: AXUIElement) -> Bool {
         let role = string(el, kAXRoleAttribute) ?? ""
         if role == "AXPage" { return true }
+        if role == "AXLink" || role == "AXButton" { return false } // "Page 2" in a blog's pagination
         // Chromium's PDF viewer and some readers label page regions "Page 3".
         let label = (string(el, kAXDescriptionAttribute) ?? string(el, kAXTitleAttribute) ?? "").lowercased()
         return label.range(of: #"^page \d+"#, options: .regularExpression) != nil
@@ -252,6 +271,123 @@ final class SelectionReader {
         }
         walk(root, 0)
         return out
+    }
+
+    // MARK: - Articles (web pages)
+
+    /// The article of a web page, or the section whose heading is above screen y `sectionAt`.
+    func readArticle(_ webArea: AXUIElement, pid: pid_t, sectionAt y: CGFloat?) -> Outcome {
+        let page = snapshot(webArea)
+        guard let article = ArticleExtractor.extract(page, sectionAt: y), article.words >= 20 else { return .nothing }
+        let label = article.section.map { "Section · \($0)" } ?? "Article · \(article.words.formatted()) words"
+        guard case .selection(var sel) = capture(article.text, bounds: visibleArea(of: webArea), element: webArea,
+                                                  pid: pid, restoreTables: false, label: label) else { return .nothing }
+        sel.detail = article.skippedSummary
+        return .selection(sel)
+    }
+
+    /// The whole article of the web page in the front app's focused window.
+    func readFrontArticle() -> Outcome {
+        guard let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != ownPID else { return .nothing }
+        let app = AXUIElementCreateApplication(front.processIdentifier)
+        AXUIElementSetMessagingTimeout(app, 0.6)
+        guard let window = axElement(app, kAXFocusedWindowAttribute), let web = largestWebArea(in: window) else { return .nothing }
+        return readArticle(web, pid: front.processIdentifier, sectionAt: nil)
+    }
+
+    var debugNote = ""
+
+    func readArticleForTesting(pid: pid_t, sectionAt y: CGFloat?) -> Outcome {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        Thread.sleep(forTimeInterval: 1.5) // Chromium builds its tree after the switch
+        let windows = elements(app, kAXWindowsAttribute)
+        guard let web = windows.lazy.compactMap({ self.largestWebArea(in: $0) }).first else {
+            debugNote = "windows: \(windows.count), no web area"; return .nothing
+        }
+        let page = snapshot(web)
+        func count(_ n: WebNode) -> Int { 1 + n.children.reduce(0) { $0 + count($1) } }
+        let root = ArticleExtractor.chooseRoot(page)
+        func headings(_ n: WebNode) -> [String] {
+            (n.role == "AXHeading" ? ["\(n.title.prefix(24))@\(n.frame.map { "\(Int($0.minY))" } ?? "nil")"] : []) + n.children.flatMap(headings)
+        }
+        debugNote = headings(root).joined(separator: " | ") + "\n"
+        debugNote += "nodes: \(count(page)), page text: \(page.textLength), root: \(root.role)/\(root.subrole) text \(root.textLength), words: \(ArticleExtractor.extract(page)?.words ?? -1)"
+        return readArticle(web, pid: pid, sectionAt: y)
+    }
+
+    /// The top page's web area (a hit inside an iframe belongs to the page around it).
+    private func outermostWebArea(from start: AXUIElement) -> AXUIElement? {
+        var found: AXUIElement?
+        var current: AXUIElement? = start
+        for _ in 0..<maxDepth {
+            guard let el = current else { break }
+            let role = string(el, kAXRoleAttribute) ?? ""
+            if role == "AXWebArea" { found = el }
+            if role == (kAXWindowRole as String) { break }
+            current = axElement(el, kAXParentAttribute)
+        }
+        return found
+    }
+
+    private func largestWebArea(in window: AXUIElement) -> AXUIElement? {
+        var best: (AXUIElement, CGFloat)?
+        var queue = [window]
+        var visited = 0
+        while !queue.isEmpty, visited < 3000 {
+            let el = queue.removeFirst()
+            visited += 1
+            if string(el, kAXRoleAttribute) == "AXWebArea" {
+                let area = frame(el).map { $0.width * $0.height } ?? 0
+                if area > (best?.1 ?? -1) { best = (el, area) }
+                continue
+            }
+            queue.append(contentsOf: elements(el, kAXChildrenAttribute))
+        }
+        return best?.0
+    }
+
+    /// Navigation, sidebars, site header and footer: the pointer there means "the whole article".
+    private func isPageChrome(_ el: AXUIElement) -> Bool {
+        ["AXLandmarkNavigation", "AXLandmarkComplementary", "AXLandmarkBanner", "AXLandmarkContentInfo"]
+            .contains(string(el, kAXSubroleAttribute) ?? "")
+    }
+
+    private static let snapshotAttributes = [
+        kAXRoleAttribute, kAXSubroleAttribute, kAXRoleDescriptionAttribute, "AXDOMIdentifier", "AXDOMClassList",
+        kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, "AXFrame", kAXChildrenAttribute,
+    ] as CFArray
+
+    /// Copies the page's tree, one IPC call per node. Navigation, sidebars, embedded frames and
+    /// controls are cut off without visiting their insides. Bounded by node count and time.
+    func snapshot(_ webArea: AXUIElement, nodeLimit: Int = 30_000, seconds: TimeInterval = 4) -> WebNode {
+        let deadline = Date().addingTimeInterval(seconds)
+        var count = 0
+        func node(_ el: AXUIElement, depth: Int, inside: Bool, isRoot: Bool) -> WebNode? {
+            guard count < nodeLimit, depth < 150, Date() < deadline else { return nil }
+            count += 1
+            var raw: CFArray?
+            guard AXUIElementCopyMultipleAttributeValues(el, Self.snapshotAttributes, AXCopyMultipleAttributeOptions(rawValue: 0), &raw) == .success,
+                  let values = raw as? [AnyObject], values.count == 10 else { return nil }
+            func text(_ i: Int) -> String { values[i] as? String ?? "" }
+            var n = WebNode(role: text(0), subrole: text(1), roleDescription: text(2), domID: text(3),
+                            classes: values[4] as? [String] ?? [], title: text(5), label: text(6))
+            if let s = values[7] as? String { n.value = s } else if let level = values[7] as? NSNumber { n.level = level.intValue }
+            n.frame = rect(values[8])
+            if !isRoot, n.role == "AXWebArea" { return .skipped(.embeds) }
+            if let reason = WebBoilerplate.structural(n, insideContent: inside) { return .skipped(reason) }
+            if n.role == "AXStaticText" || n.role == "AXImage" { return n }
+            if WebBoilerplate.controlRoles.contains(n.role), !(n.role == "AXButton" && n.roleDescription == "disclosure triangle"),
+               n.role != "AXDisclosureTriangle" { return n }
+            if n.role == "AXTable" { n.hasColumnHeaders = !elements(el, "AXColumnHeaderUIElements").isEmpty }
+            let childrenInside = inside || n.subrole == "AXLandmarkMain" || n.subrole == "AXDocumentArticle"
+            let children = (values[9] as? [AnyObject] ?? []).compactMap {
+                CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil
+            }
+            n.children = children.compactMap { node($0, depth: depth + 1, inside: childrenInside, isRoot: false) }
+            return n
+        }
+        return node(webArea, depth: 0, inside: false, isRoot: true) ?? WebNode(role: "AXWebArea")
     }
 
     private func ancestor(of start: AXUIElement, where test: (AXUIElement) -> Bool) -> AXUIElement? {

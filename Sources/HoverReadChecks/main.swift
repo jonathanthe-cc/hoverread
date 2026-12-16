@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import HoverReadCore
 
@@ -145,6 +146,155 @@ let fadedAudio = AudioShaping.faded(PCMAudio(samples: [Float](repeating: 1, coun
 check("fade starts and ends at zero", [fadedAudio.samples.first!, fadedAudio.samples.last!], [0, 0])
 check("fade leaves the middle", fadedAudio.samples[1000], 1)
 check("silence length", AudioShaping.silence(seconds: 0.5, sampleRate: 24000).samples.count, 12000)
+
+
+// MARK: - Article extraction (shapes taken from real Chromium/WebKit trees)
+
+func T(_ s: String, y: CGFloat = 0) -> WebNode { WebNode(role: "AXStaticText", value: s, frame: CGRect(x: 0, y: y, width: 300, height: 20)) }
+func G(_ kids: [WebNode], sub: String = "", cls: [String] = [], id: String = "", label: String = "", rd: String = "") -> WebNode {
+    WebNode(role: "AXGroup", subrole: sub, roleDescription: rd, domID: id, classes: cls, label: label, children: kids)
+}
+func H(_ s: String, _ level: Int, y: CGFloat = 0) -> WebNode {
+    WebNode(role: "AXHeading", domID: s.lowercased().replacingOccurrences(of: " ", with: "-"), title: s, level: level, frame: CGRect(x: 0, y: y, width: 300, height: 30), children: [T(s, y: y)])
+}
+func L(_ s: String) -> WebNode { WebNode(role: "AXLink", title: s, children: [T(s)]) }
+func List(_ items: [[WebNode]]) -> WebNode { WebNode(role: "AXList", subrole: "AXContentList", children: items.map { G($0) }) }
+let longPara = String(repeating: "Flexbox lays out items along one axis and shares space between them. ", count: 5)
+
+let blog = WebNode(role: "AXWebArea", children: [
+    G([G([L("Home"), L("Articles"), L("Guides")])], sub: "AXLandmarkNavigation"),
+    G([
+        G([G([L("HOME"), T(" / "), L("GUIDES")], cls: ["breadcrumbs"]),
+           H("A Complete Guide to Flexbox", 1),
+           G([T("By "), L("Chris"), T(" on May 28")]),
+           G([T("Our comprehensive guide to flexbox layout.")])], sub: "AXSectionHeader"),
+        G([G([
+            H("CSS Flexbox Table of Contents", 4),
+            List([[T("Part 1: "), L("Background")], [T("Part 2: "), L("Basics")], [T("Part 3: "), L("Properties")]]),
+            G([WebNode(role: "AXButton", roleDescription: "disclosure triangle", children: [H("Background", 3, y: 400)]),
+               G([T(longPara, y: 440)]),
+               G([WebNode(role: "AXStaticText", value: "Note:", frame: CGRect(x: 0, y: 500, width: 40, height: 20)),
+                  T(" it is one-dimensional.", y: 500)])], rd: "details"),
+            H("display", 4, y: 600),
+            G([T("This defines a flex container.", y: 640)]),
+            G([G([T("CSS")]), G([T(".container {\n  display: flex;\n}")], sub: "AXCodeStyleGroup")], cls: ["wp-block-code"]),
+            G([H("Flexbox Tricks!", 3, y: 900)]),
+            G([H("Card title", 3), L("Author")], sub: "AXDocumentArticle", cls: ["in-article-card"]),
+            G([T("Sponsored: buy hosting.")], cls: ["ad-slot"]),
+            WebNode(role: "AXTable", hasColumnHeaders: true, children: [
+                WebNode(role: "AXRow", children: [G([T("Property")]), G([T("Default")])]),
+                WebNode(role: "AXRow", children: [G([T("order")]), G([T("0")])]),
+            ]),
+        ], cls: ["article-content"])], sub: "AXDocumentArticle", id: "post-1"),
+    ], sub: "AXLandmarkMain"),
+    G([H("Comments", 2), G([T("Great post!")]),
+       G([WebNode(role: "AXTextArea", title: "Comment")], rd: "form")], cls: ["respond-area"]),
+    G([G([L("About"), L("Legal")], sub: "AXLandmarkNavigation")], sub: "AXLandmarkContentInfo"),
+    G([WebNode(role: "AXWebArea", children: [T("Ad frame")])]),
+])
+
+let article = ArticleExtractor.extract(blog)
+check("article: title", article?.title, "A Complete Guide to Flexbox")
+check("article: structure", article?.text, """
+# A Complete Guide to Flexbox
+
+By Chris on May 28.
+
+Our comprehensive guide to flexbox layout.
+
+### Background
+
+\(longPara.trimmingCharacters(in: .whitespaces))
+
+Note: it is one-dimensional.
+
+#### display
+
+This defines a flex container.
+
+CSS.
+
+```
+```
+
+### Flexbox Tricks!
+
+| Property | Default |
+|---|---|
+| order | 0 |
+""")
+check("article: skipped", article?.skipped.map(\.rawValue).sorted(),
+      ["ads", "comments", "embeds", "footer", "navigation", "related", "toc"].sorted())
+check("article: no ads or comments in text", article.map { !$0.text.contains("Sponsored") && !$0.text.contains("Great post") }, true)
+check("article: reads as a plan", SpeechPlanner.plan(article?.text ?? "").prefix(3).map(\.kind.rawValue), ["heading", "paragraph", "paragraph"])
+
+let section = ArticleExtractor.extract(blog, sectionAt: 650)
+check("section under pointer", section?.section, "display")
+check("section text", section?.text.hasPrefix("#### display\n\nThis defines a flex container."), true)
+let clamped = WebNode(role: "AXWebArea", children: [G([H("Top", 1, y: 100), G([T(longPara, y: 100)]),
+    H("Scrolled past", 2, y: 100), G([T("Above the view.", y: 100)]), H("Visible", 2, y: 400), G([T("In view.", y: 420)]),
+    H("Below", 2, y: 1049), G([T("Below the fold.", y: 1049)])], sub: "AXLandmarkMain")])
+check("section: clamped frames", ArticleExtractor.extract(clamped, sectionAt: 500)?.section, "Visible")
+check("section: scrolled past", ArticleExtractor.extract(clamped, sectionAt: 300)?.section, "Scrolled past")
+check("pointer on title reads everything", ArticleExtractor.extract(blog, sectionAt: 5)?.section, nil)
+
+// MDN-like: complementary sidebar with an ad, regions, a pre block, a feedback fieldset.
+let docs = WebNode(role: "AXWebArea", children: [
+    G([L("MDN")], sub: "AXLandmarkBanner"),
+    G([H("<article>", 1),
+       G([T("The "), T("article element represents a self-contained composition in a document.")]),
+       G([G([L("Try it"), L("Attributes")], sub: "AXLandmarkNavigation"),
+          WebNode(role: "AXLink", classes: ["placement-link"], children: [T("Your project on Hetzner")])], sub: "AXLandmarkComplementary"),
+       G([H("Examples", 2), G([T("<article class=\"film_review\">")], sub: "AXPreformattedStyleGroup"),
+          WebNode(role: "AXScrollArea", children: [WebNode(role: "AXWebArea", children: [T("Output")])])],
+         sub: "AXLandmarkRegion", label: "Examples"),
+       G([H("Help improve MDN", 2), G([T("Was this page helpful?"), WebNode(role: "AXButton", title: "Yes")], sub: "AXFieldset"),
+          G([T("Last modified on Sep 10.")], cls: ["article-footer__last-modified"])],
+         sub: "AXLandmarkRegion", cls: ["content-section", "article-footer"]),
+      ], sub: "AXLandmarkMain"),
+    G([G([L("HTML"), L("CSS")], sub: "AXLandmarkNavigation")], sub: "AXLandmarkComplementary"),
+])
+let mdn = ArticleExtractor.extract(docs)
+check("docs: content kept, chrome dropped", mdn?.text, """
+# <article>
+
+The article element represents a self-contained composition in a document.
+
+## Examples
+
+```
+```
+""")
+check("docs: skipped summary", mdn?.skippedSummary, "Skipped site header, sidebar, navigation, ads, embedded frames, footer")
+
+// No landmarks at all: the densest block wins.
+let plain = WebNode(role: "AXWebArea", children: [
+    G([L("Home"), L("Blog")], cls: ["top"]),
+    G([G([T(longPara)]), G([T("Second. " + longPara)])], cls: ["wrapper"]),
+    G([T("Popular tags")], cls: ["sidebar"]),
+])
+check("no landmarks: densest block", ArticleExtractor.extract(plain)?.text.contains("Popular"), false)
+check("no landmarks: text kept", ArticleExtractor.extract(plain)?.words, 2 * 5 * 12 + 1)
+check("class tokens: header is not an ad", WebBoilerplate.byName(G([], cls: ["header", "shadow", "loading"])) == nil, true)
+check("class tokens: ad slot", WebBoilerplate.byName(G([], cls: ["ad-slot"])), .ads)
+check("class tokens: comment list", WebBoilerplate.byName(G([], id: "commentlist")), .comments)
+let toc = WebNode(role: "AXWebArea", children: [G([H("Guide", 1), G([T(longPara)]),
+    List([[L("Getting started with the thing")], [L("Configuration of the thing")], [L("Troubleshooting")], [L("FAQ")]]),
+    G([T(longPara)])], sub: "AXLandmarkMain")])
+check("link-only list dropped", ArticleExtractor.extract(toc)?.skipped, [.linkLists])
+let bits = WebNode(role: "AXWebArea", children: [G([H("Page", 1), G([T(longPara)]),
+    WebNode(role: "AXList", children: [G([T("• First point here.")]), G([T("2. Second point here.")])]),
+    G([T("Docs "), L("on GitHub (external)")]),
+    WebNode(role: "AXTable", hasColumnHeaders: true, children: [
+        WebNode(role: "AXRow", children: [G([T("Feature")]), G([T("Chrome")]), G([T("Safari")])]),
+        WebNode(role: "AXRow", children: [G([T("article")]), G([WebNode(role: "AXButton", title: "5")]), G([WebNode(role: "AXButton", title: "4")])]),
+    ]),
+    WebNode(role: "AXTable", hasColumnHeaders: true, children: [
+        WebNode(role: "AXRow", children: [G([T("Specification")])]), WebNode(role: "AXRow", children: [G([T("HTML standard")])]),
+    ])], sub: "AXLandmarkMain")])
+check("markers, link hints, empty grids, one-column tables", ArticleExtractor.extract(bits)?.text.components(separatedBy: "\n\n").dropFirst(2).joined(separator: " / "),
+      "- First point here.\n- Second point here. / Docs on GitHub. / Specification / HTML standard")
+check("aria label advertisement", WebBoilerplate.byName(G([], label: "Advertisement")), .ads)
 
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)
