@@ -90,8 +90,9 @@ final class ReviewCenter: ObservableObject {
             makeCards(for: existing.id)
             return .alreadySaved(existing)
         }
+        // Formulas as Markdown LaTeX, so the lesson (and Gemini's view of it) keeps them readable.
         var lesson = Lesson(key: key, title: title, section: sel.section, url: sel.url, appName: sel.appName,
-                            text: String(sel.text.prefix(60_000)), createdAt: Date())
+                            text: String(MathTeX.markdown(sel.text).prefix(60_000)), createdAt: Date())
         if !automatic { lesson.savedByHand = true }
         lessons.insert(lesson, at: 0)
         makeCards(for: lesson.id)

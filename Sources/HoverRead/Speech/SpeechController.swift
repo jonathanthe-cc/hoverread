@@ -14,6 +14,30 @@ final class SpeechController: ObservableObject {
     private(set) var sentences: [String] = []
     /// Where the current utterance came from on screen, if known.
     private(set) var locator: TextLocator?
+    /// The current utterance as a transcript: one entry per heading, paragraph, list item or table row.
+    private(set) var segments: [TranscriptSegment] = []
+    /// What was read last, so it can be read again.
+    private(set) var lastRequest: Request?
+
+    /// One part of the reading plan, as shown in the transcript.
+    struct TranscriptSegment: Identifiable {
+        let id: Int
+        let kind: SpeechSegment.Kind
+        /// Its sentences, as indexes into `sentences`.
+        let sentences: Range<Int>
+        let firstChunk: Int
+    }
+
+    /// A reading, as asked for.
+    struct Request {
+        var raw: String
+        var filter: FilterMode
+        var locator: TextLocator?
+        /// Shown above the transcript ("Article · 1,355 words", a page title).
+        var title: String?
+        /// A smart skim: passages from all over the page, so the marker searches the whole text for each.
+        var isSkim = false
+    }
 
     let voices: VoiceSettings
     private let phonon: PhononEngine?
@@ -49,11 +73,25 @@ final class SpeechController: ObservableObject {
     func mute() { player.muted = true }
 
     /// Reads `raw` following its structure: headings, paragraphs, lists and tables, with pauses between them.
-    func speak(_ raw: String, filter: FilterMode, locator: TextLocator? = nil) {
-        let language = TextChunker.language(of: SmartFilter.apply(String(raw.prefix(4000)), mode: .smart))
-        let plan = SpeechPlanner.plan(raw, options: voices.readingOptions(mode: filter, language: language))
-        speak(plan: plan, language: language, voice: nil, locator: locator)
+    func speak(_ raw: String, filter: FilterMode, locator: TextLocator? = nil, title: String? = nil, isSkim: Bool = false) {
+        speak(Request(raw: raw, filter: filter, locator: locator, title: title, isSkim: isSkim))
     }
+
+    func speak(_ request: Request) {
+        let raw = request.raw
+        let language = TextChunker.language(of: SmartFilter.apply(String(raw.prefix(4000)), mode: .smart))
+        let plan = SpeechPlanner.plan(raw, options: voices.readingOptions(mode: request.filter, language: language))
+        speak(plan: plan, language: language, voice: nil, locator: request.locator)
+        if !plan.isEmpty { lastRequest = request }
+    }
+
+    /// Reads the last reading again from the start.
+    func replay() {
+        if let lastRequest { speak(lastRequest) }
+    }
+
+    /// Whether the current utterance is a smart skim.
+    var isSkim: Bool { isSpeaking && lastRequest?.isSkim == true }
 
     /// Plays a short sample in `voice` (used when choosing a voice).
     func preview(_ voice: Voice) {
@@ -70,6 +108,8 @@ final class SpeechController: ObservableObject {
         let firstSentence: Int
         /// Where each of its sentences ends, as a fraction of the chunk's characters.
         let sentenceEnds: [Double]
+        /// Index of its segment in the reading plan.
+        let segment: Int
     }
     private var chunks: [Chunk] = []
     private var lastNowPlaying: NowPlaying?
@@ -102,8 +142,13 @@ final class SpeechController: ObservableObject {
         let voice = explicitVoice ?? voices.voice(for: language)
         self.language = language
         self.voice = voice
+        (chunks, sentences) = Self.makeChunks(plan, gap: sentenceGap)
+        segments = Self.transcript(chunks, plan: plan, sentenceCount: sentences.count)
+        lastNowPlaying = nil
+        lastRequest = nil // set again by the caller for real readings (not voice samples)
 
         guard phonon != nil else {
+            utterance += 1
             isSpeaking = true
             let utterance = AVSpeechUtterance(string: plan.map(\.text).joined(separator: " "))
             utterance.voice = AVSpeechSynthesisVoice(language: language)
@@ -111,17 +156,25 @@ final class SpeechController: ObservableObject {
             return
         }
 
-        (chunks, sentences) = Self.makeChunks(plan, gap: sentenceGap)
-        lastNowPlaying = nil
         utterance += 1
         startProducing(from: 0)
+    }
+
+    private static func transcript(_ chunks: [Chunk], plan: [SpeechSegment], sentenceCount: Int) -> [TranscriptSegment] {
+        var out: [TranscriptSegment] = []
+        for (i, chunk) in chunks.enumerated() where i == 0 || chunks[i - 1].segment != chunk.segment {
+            let next = chunks[(i + 1)...].first { $0.segment != chunk.segment }?.firstSentence ?? sentenceCount
+            out.append(TranscriptSegment(id: out.count, kind: plan[chunk.segment].kind,
+                                         sentences: chunk.firstSentence..<next, firstChunk: i))
+        }
+        return out
     }
 
     /// Groups each segment's sentences into chunks; only a segment's last chunk carries its pause.
     private static func makeChunks(_ plan: [SpeechSegment], gap: Double) -> ([Chunk], [String]) {
         var chunks: [Chunk] = []
         var sentences: [String] = []
-        for segment in plan {
+        for (segmentIndex, segment) in plan.enumerated() {
             let pieces = TextChunker.groups(TextChunker.sentences(segment.text),
                                             firstLimit: chunks.isEmpty ? 160 : 340)
             for (i, piece) in pieces.enumerated() {
@@ -132,7 +185,7 @@ final class SpeechController: ObservableObject {
                 for part in parts { used += part.count + 1; ends.append(min(1, Double(used) / total)) }
                 chunks.append(Chunk(text: piece, kind: segment.kind,
                                     pauseAfter: i == pieces.count - 1 ? segment.pauseAfter : gap,
-                                    firstSentence: sentences.count, sentenceEnds: ends))
+                                    firstSentence: sentences.count, sentenceEnds: ends, segment: segmentIndex))
                 sentences += parts
             }
         }
@@ -230,6 +283,12 @@ final class SpeechController: ObservableObject {
         }
         lastSkip = (Date(), starts[target])
         startProducing(from: starts[target])
+    }
+
+    /// Carries on from the start of transcript segment `index` (a click in the transcript).
+    func jump(toSegment index: Int) {
+        guard isSpeaking, phonon != nil, segments.indices.contains(index) else { return }
+        startProducing(from: segments[index].firstChunk)
     }
 
     /// Changes speed and carries on from the current chunk.

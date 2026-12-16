@@ -598,5 +598,130 @@ check("api: garbage", LocalHTTP.parse(Data("hello\r\n\r\n".utf8)), .invalid)
 check("api: huge body refused", LocalHTTP.parse(Data("POST / HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n".utf8)), .invalid)
 check("api: response", String(decoding: LocalHTTP.response(200, ["ok": true]), as: UTF8.self).hasSuffix("Content-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}"), true)
 
+// MARK: Formulas and CJK are skipped, like tables
+check("formula: $$ block announced once", filter("Before.\n$$\nE = mc^2\n$$\nAfter."), "Before. Formula skipped. After.")
+check("formula: one-line $$ and \\[ \\]", filter("A.\n$$x^2 + y^2$$\n\\[ a = b \\]\nB."), "A. Formula skipped. B.")
+check("formula: LaTeX environment", filter("A.\n\\begin{align}\nx &= 1\n\\end{align}\nB."), "A. Formula skipped. B.")
+check("formula: inline LaTeX becomes a word", filter("The energy is $E = mc^2$ in joules."), "The energy is formula in joules.")
+check("formula: a lone variable stays", filter("Take $n$ samples."), "Take n samples.")
+check("formula: money isn't maths", filter("It costs $5 and $10 later.").contains("formula"), false)
+check("formula: Unicode maths line (PDF)", filter("Intro.\n\nx² + y² = r²\n\nOutro."), "Intro. Formula skipped. Outro.")
+check("formula: sums and Greek", NonSpeech.isFormulaLine("f(x) = ∑ᵢ wᵢ xᵢ + b"), true)
+check("formula: LaTeX line", NonSpeech.isFormulaLine("\\frac{a}{b} = \\sum_{i=1}^{n} x_i"), true)
+check("formula: prose with a symbol isn't", NonSpeech.isFormulaLine("The learning rate α is small when the model is trained."), false)
+check("formula: arrows in UI text aren't", [NonSpeech.isFormulaLine("→ Next"), NonSpeech.isFormulaLine("× Close")], [false, false])
+check("formula: several in a row, one note", filter("A.\n\nx² = 4\n\ny² = 9\n\nB."), "A. Formula skipped. B.")
+check("formula: table cells untouched", filter("| α | β |\n|---|---|\n| 1 | 2 |").contains("Formula"), false)
+check("formula: announced in the page's language",
+      SpeechPlanner.plan("A.\n$$\nx\n$$", options: ReadingOptions(language: "fr")).map(\.text), ["A.", "Formule ignorée."])
+check("cjk: Japanese skipped", filter("東京は日本の首都です。"), "Japanese text skipped.")
+check("cjk: Chinese skipped", filter("这是一段中文文字。"), "Chinese text skipped.")
+check("cjk: Korean skipped", filter("한국어 문장입니다."), "Korean text skipped.")
+check("cjk: a few characters in English are left out", filter("The word 東京 means eastern capital."), "The word means eastern capital.")
+check("cjk: paragraphs in a row, one note", filter("English first.\n\n这是中文。\n\n还有中文。\n\nEnglish again."), "English first. Chinese text skipped. English again.")
+let mathPage = WebNode(role: "AXGroup", subrole: "AXLandmarkMain", children: [
+    WebNode(role: "AXHeading", level: 1, children: [WebNode(role: "AXStaticText", value: "Energy")]),
+    WebNode(role: "AXGroup", children: [WebNode(role: "AXStaticText", value: "Mass and energy are related by "),
+                                        WebNode(role: "AXGroup", subrole: "AXDocumentMath", children: [WebNode(role: "AXStaticText", value: "E=mc2")]),
+                                        WebNode(role: "AXStaticText", value: " which Einstein found in 1905 while working at the patent office.")]),
+    WebNode(role: "AXGroup", children: [WebNode(role: "AXGroup", classes: ["katex-display"], children: [WebNode(role: "AXStaticText", value: "∑ x = 1")])]),
+    WebNode(role: "AXGroup", children: [WebNode(role: "AXStaticText", value: "The rest of the article explains what this means for nuclear power plants.")]),
+])
+let mathArticle = ArticleExtractor.extract(mathPage)
+check("article: maths kept as LaTeX, inline and display",
+      [mathArticle?.text.contains("related by $E=mc2$ which") ?? false, mathArticle?.text.contains("\n\n$$\n\\sum x = 1\n$$\n\n") ?? false],
+      [true, true])
+check("article: maths read as a word and a note",
+      mathArticle.map { filter($0.text) }, "Energy. Mass and energy are related by formula which Einstein found in 1905 while working at the patent office. Formula skipped. The rest of the article explains what this means for nuclear power plants.")
+let formulaBlocks = Skim.blocks(from: "Text here is about circles.\n\n$$\nx\n$$\n\nx² + y² = r²\n\n" + NonSpeech.displayFormula + "\n\nMore text.")
+check("skim: formulas are blocks of their own", formulaBlocks.map(\.kind.rawValue), ["paragraph", "formula", "formula", "paragraph"])
+let formulaSkim = Skim.assemble(formulaBlocks, picks: Skim.Picks(blocks: [0]), length: .detailed)
+check("skim: formulas come with the passage before them", formulaSkim.passages.map(\.blocks), [[0, 1, 2]])
+check("skim: a formula picked stands for its paragraph", Skim.picks(from: ["picks": [["block": 2]]], blocks: formulaBlocks)?.blocks, [3])
+check("skim: note shows formulas as LaTeX", Skim.markdown(formulaSkim, title: "Circles", url: nil).contains("> $$\n> x^{2} + y^{2} = r^{2}\n> $$"), true)
+check("skim: formulas aren't read", filter(formulaSkim.text), "Text here is about circles. Formula skipped.")
+
+// MARK: Formulas in notes (Markdown LaTeX)
+check("tex: Unicode maths to LaTeX", MathTeX.fromUnicode("x² + ∑ᵢ αᵢ ≤ 𝑦"), "x^{2} + \\sum_{i} \\alpha_{i} \\leq y")
+check("tex: formula lines become $$ blocks in notes", MathTeX.markdown("Energy:\nE = mc²\nDone."), "Energy:\n$$\nE = mc^{2}\n$$\nDone.")
+check("tex: LaTeX already there is kept", MathTeX.markdown("See $x^2$ and\n$$\n\\frac{a}{b}\n$$"), "See $x^2$ and\n$$\n\\frac{a}{b}\n$$")
+check("tex: prose untouched", MathTeX.markdown("The rate α is small when training."), "The rate α is small when training.")
+check("tex: Wikipedia's TeX alt text", MathTeX.latex(from: WebNode(role: "AXGroup", classes: ["mwe-math-element"], children: [
+    WebNode(role: "AXImage", label: "{\\displaystyle E=mc^{2}}")])), "E=mc^{2}")
+check("tex: MathML fraction and root", MathTeX.latex(from: WebNode(role: "AXGroup", subrole: "AXDocumentMath", children: [
+    WebNode(role: "AXGroup", subrole: "AXMathFraction", children: [WebNode(role: "AXStaticText", value: "a"), WebNode(role: "AXStaticText", value: "b")]),
+    WebNode(role: "AXStaticText", value: "+"),
+    WebNode(role: "AXGroup", subrole: "AXMathSquareRoot", children: [WebNode(role: "AXStaticText", value: "x")])])), "\\frac{a}{b}+\\sqrt{x}")
+check("tex: MathML superscript by position", MathTeX.latex(from: WebNode(role: "AXGroup", subrole: "AXMathSubscriptSuperscript", children: [
+    WebNode(role: "AXStaticText", value: "x", frame: CGRect(x: 0, y: 10, width: 8, height: 12)),
+    WebNode(role: "AXStaticText", value: "10", frame: CGRect(x: 8, y: 4, width: 10, height: 8))])), "x^{10}")
+check("tex: inline LaTeX read as a word", filter("Then $x^2$ grows fast."), "Then formula grows fast.")
+
+// MARK: Smart skim
+let skimPage = """
+# Basic concepts of flexbox
+
+Flexbox is a one-dimensional layout method for arranging items in rows or columns. Items flex to fill additional space or shrink to fit into smaller spaces.
+
+## The two axes
+
+When working with flexbox you need to think in terms of two axes: the main axis and the cross axis. The main axis is defined by the flex-direction property, and the cross axis runs perpendicular to it.
+
+- row
+- column
+
+```
+.box { display: flex; }
+```
+
+| Value | Axis |
+|---|---|
+| row | horizontal |
+
+## Alignment
+
+Justify-content aligns items on the main axis while align-items works on the cross axis.
+"""
+let skimBlocks = Skim.blocks(from: skimPage)
+check("skim: block kinds (code left out, list items apart)", skimBlocks.map(\.kind.rawValue),
+      ["heading", "paragraph", "heading", "paragraph", "listItem", "listItem", "table", "heading", "paragraph"])
+check("skim: heading level and plain text", [skimBlocks[2].level, skimBlocks[2].plain.count], [2, 12])
+check("skim: heading glued to its text splits", Skim.blocks(from: "## Title\nBody text here.").map(\.kind.rawValue), ["heading", "paragraph"])
+check("skim: long paragraph split into groups",
+      Skim.blocks(from: String(repeating: "This sentence is part of a very long paragraph about layout. ", count: 60)).count > 1, true)
+check("skim: prompt numbers blocks and marks headings",
+      Skim.prompt(title: "T", blocks: skimBlocks, range: 0..<2), "Title: T\n\n[0] (heading) Basic concepts of flexbox\n[1] Flexbox is a one-dimensional layout method for arranging items in rows or columns. Items flex to fill additional space or shrink to fit into smaller spaces.\n")
+let skimJSON: [String: Any] = ["summary": " How flexbox lays things out. ",
+                               "picks": [["block": 3, "why": "the two axes"], ["block": 7, "why": "heading → next"],
+                                         ["block": 99, "why": "not a block"], ["block": 3, "why": "again"], ["block": 1, "why": ""]]]
+let skimPicks = Skim.picks(from: skimJSON, blocks: skimBlocks)
+check("skim: picks validated (heading → block under it, unknown and repeats dropped)", skimPicks?.blocks, [3, 8, 1])
+check("skim: summary trimmed, empty reasons dropped", [skimPicks?.summary ?? "", skimPicks?.why[1] ?? "-"], ["How flexbox lays things out.", "-"])
+check("skim: picks outside the batch dropped", Skim.picks(from: skimJSON, blocks: skimBlocks, range: 0..<2)?.blocks, [1])
+check("skim: nothing usable", Skim.picks(from: ["picks": []], blocks: skimBlocks) == nil, true)
+let skimResult = Skim.assemble(skimBlocks, picks: Skim.Picks(blocks: [8, 1, 3, 4], why: [3: "the two axes"]), length: .detailed)
+check("skim: passages in page order, neighbours joined", skimResult.passages.map(\.blocks), [[1], [3, 4], [8]])
+check("skim: passages carry their section heading", skimResult.passages.map { $0.heading ?? "-" },
+      ["Basic concepts of flexbox", "The two axes", "Alignment"])
+check("skim: spoken text has each new heading once", skimResult.text.components(separatedBy: "## ").count - 1, 3)
+check("skim: label", skimResult.label.hasPrefix("Skim · 3 passages, "), true)
+let skimNote = Skim.markdown(skimResult, title: "Flexbox", url: "https://example.com/flex")
+check("skim: note quotes passages under headings with the link",
+      [skimNote.hasPrefix("# Skim: Flexbox\n\n<https://example.com/flex>\n"), skimNote.contains("## The two axes\n\n> When working"), skimNote.contains("*the two axes*")],
+      [true, true, true])
+let leadIn = Skim.blocks(from: "Intro paragraph with enough words to count here.\n\nThere are two axes:\n\n- the main axis\n- the cross axis\n\nAfter the list comes more text.")
+check("skim: a lead-in brings its list", Skim.assemble(leadIn, picks: Skim.Picks(blocks: [1]), length: .detailed).passages.map(\.blocks), [[1, 2, 3]])
+let budgetBlocks = (0..<40).map { _ in Skim.Block(kind: .paragraph, text: String(repeating: "word ", count: 50)) }
+check("skim: budget grows with length", [Skim.Length.brief, .standard, .detailed].map { Skim.budget(for: budgetBlocks, length: $0).words }, [200, 400, 660])
+let skimCapped = Skim.assemble(budgetBlocks, picks: Skim.Picks(blocks: Array(0..<40)), length: .brief)
+check("skim: picks kept within 1.5× the budget", skimCapped.pickedWords <= 300, true)
+check("skim: batches cover every block once", Skim.batches(budgetBlocks, maxCharacters: 1_000).reduce(0) { $0 + $1.count }, 40)
+let heuristic = Skim.heuristicPicks(skimBlocks, title: "Basic concepts of flexbox", length: .standard)
+check("skim: picker without a model picks body blocks only", !heuristic.blocks.isEmpty && heuristic.blocks.allSatisfy { skimBlocks[$0].kind != .heading }, true)
+var wideAligner = TextAligner(source: "Intro words here. " + String(repeating: "filler text goes on and on ", count: 300) + "The main axis is defined by flex-direction.", window: .max)
+check("aligner: a wide window finds a passage far ahead", wideAligner.locate("The main axis is defined by flex-direction.") != nil, true)
+var narrowAligner = TextAligner(source: "Intro words here. " + String(repeating: "filler text goes on and on ", count: 300) + "The main axis is defined by flex-direction.")
+check("aligner: the default window stays near", narrowAligner.locate("The main axis is defined by flex-direction.") == nil, true)
+
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

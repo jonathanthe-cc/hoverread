@@ -18,6 +18,8 @@ final class SelectionMonitor {
     var onClipboard: (() -> Void)?
     /// ⌃⌥[ and ⌃⌥]: previous and next section while listening.
     var onSkip: ((Int) -> Void)?
+    /// ⌃⌥S: the page to skim (the front window's article, or the page under the pointer).
+    var onSkim: ((CapturedSelection) -> Void)?
 
     var hoverEnabled = true
     var selectAllEnabled = true
@@ -42,6 +44,8 @@ final class SelectionMonitor {
             HotKey(keyCode: kVK_ANSI_A, modifiers: controlKey | optionKey) { [weak self] in self?.readPage() },
             // ⌃⌥W: the whole article of the front web page, without selecting (and highlighting) the page.
             HotKey(keyCode: kVK_ANSI_W, modifiers: controlKey | optionKey) { [weak self] in self?.readArticle() },
+            // ⌃⌥S: smart skim of the front page.
+            HotKey(keyCode: kVK_ANSI_S, modifiers: controlKey | optionKey) { [weak self] in self?.skimPage() },
             HotKey(keyCode: kVK_ANSI_LeftBracket, modifiers: controlKey | optionKey) { [weak self] in self?.onSkip?(-1) },
             HotKey(keyCode: kVK_ANSI_RightBracket, modifiers: controlKey | optionKey) { [weak self] in self?.onSkip?(1) },
         ]
@@ -106,6 +110,20 @@ final class SelectionMonitor {
             let outcome = reader.readFrontArticle()
             DispatchQueue.main.async { [weak self] in
                 if case .selection(let sel) = outcome { self?.onSelection?(sel, .page) }
+            }
+        }
+    }
+
+    /// Captures the page to skim: the front window's article, else the page or visible text under the pointer.
+    func skimPage() {
+        guard AXIsProcessTrusted() else { NSSound.beep(); return }
+        let reader = reader
+        let point = Self.pointerAX()
+        DispatchQueue.global(qos: .userInitiated).async {
+            var outcome = reader.readFrontArticle()
+            if case .selection = outcome {} else { outcome = reader.readPage(at: point) }
+            DispatchQueue.main.async { [weak self] in
+                if case .selection(let sel) = outcome { self?.onSkim?(sel) } else { NSSound.beep() }
             }
         }
     }

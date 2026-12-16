@@ -55,6 +55,36 @@ if let i = CommandLine.arguments.firstIndex(of: "--review-apple"), CommandLine.a
     exit(0)
 }
 
+// `HoverRead --render-transcript <dir>`: draws the transcript mini player to PNGs.
+if let i = CommandLine.arguments.firstIndex(of: "--render-transcript"), CommandLine.arguments.count > i + 1 {
+    _ = NSApplication.shared
+    MainActor.assumeIsolated { TranscriptPlayer.renderSnapshots(to: URL(fileURLWithPath: CommandLine.arguments[i + 1])) }
+    exit(0)
+}
+
+// `HoverRead --skim <page.txt> [gemini|auto|apple|onDevice] [brief|standard|detailed]`: a smart skim of a page.
+if let i = CommandLine.arguments.firstIndex(of: "--skim"), CommandLine.arguments.count > i + 1 {
+    let args = CommandLine.arguments
+    let text = (try? String(contentsOfFile: args[i + 1], encoding: .utf8)) ?? ""
+    let engine = args.count > i + 2 ? SkimEngine(rawValue: args[i + 2]) ?? .defaultEngine : .defaultEngine
+    let length = args.count > i + 3 ? Skim.Length(rawValue: args[i + 3]) ?? .standard : .standard
+    let semaphore = DispatchSemaphore(value: 0)
+    Task.detached {
+        do {
+            let start = Date()
+            let out = try await SkimWriter.skim(title: nil, text: text, length: length, engine: engine)
+            let r = out.result
+            print(String(format: "%@ by %@ in %.1fs", r.label, out.engine.shortName, Date().timeIntervalSince(start)))
+            if let note = out.note { print("note:", note) }
+            print("summary:", r.summary ?? "-")
+            for p in r.passages { print("— [\(p.heading ?? "")] blocks \(p.blocks) \(p.why ?? "")\n  \(p.text.prefix(160).replacingOccurrences(of: "\n", with: " "))") }
+        } catch { print("FAIL: \(error.localizedDescription)") }
+        semaphore.signal()
+    }
+    semaphore.wait()
+    exit(0)
+}
+
 // `HoverRead --read-link <url> <out.txt>`: reads a link's article the way "Make a lesson from a link" does.
 if let i = CommandLine.arguments.firstIndex(of: "--read-link"), CommandLine.arguments.count > i + 2 {
     MainActor.assumeIsolated {

@@ -13,10 +13,13 @@ public struct TextAligner {
     let tokens: [Token]
     private(set) var cursor = 0
     /// How far ahead of the last match to look for the next sentence.
-    let window = 800
+    let window: Int
 
-    public init(source: String) {
+    /// `window`: words to look ahead for the next sentence. A skim jumps over whole sections, so it
+    /// looks through the rest of the text.
+    public init(source: String, window: Int = 800) {
         tokens = Self.tokenize(source).map { Token(word: $0.0, range: $0.1) }
+        self.window = window
     }
 
     /// The UTF-16 range in the source that `spoken` was read from, or nil if it isn't there

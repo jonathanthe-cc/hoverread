@@ -16,8 +16,9 @@ Highlight text anywhere (or rest the pointer on a highlight) and a small bar off
 | **⌥⌘R** | Read the selection now (falls back to ⌘C for apps like Zed). Without the Accessibility permission: read the clipboard |
 | **⌃⌥A** | Read the page under the pointer in a PDF, or the section under the pointer on a web page |
 | **⌃⌥W** | Read the whole article of the front web page, without menus, sidebars, ads, comments or page extras, and without selecting anything |
+| **⌃⌥S** | Smart skim of the front page: a model picks the passages worth reading, marks them on the page and reads just those |
 | **⌃⌥[** / **⌃⌥]** | While listening: previous / next section |
-| **Esc** | Stop speaking |
+| **Esc** | Stop speaking, cancel a skim, clear skim highlights |
 
 ⌘A still works too, but the browser then highlights the whole page.
 
@@ -27,8 +28,10 @@ Highlight text anywhere (or rest the pointer on a highlight) and a small bar off
 - **Selection detection** in any app through the macOS Accessibility API. Without the permission HoverRead runs in **clipboard mode**: copy text, then press ⌥⌘R (or menu → Read clipboard).
 - **On-device speech** in English, French, German, Spanish and Portuguese, with 107 voices, three deliveries (Steady, Natural, Expressive) and four speeds. Falls back to the system voice if the model is missing.
 - **Article reading** on web pages: the page's accessibility tree (landmarks, headings, DOM classes) keeps the article and skips navigation, sidebars, ads, comments, related posts and cookie banners. The bar says what was skipped.
-- **Structure-aware reading:** headings, paragraphs and lists get their own pauses; tables are announced with their columns and each row is read against its headers ("Ana: Age 31, City Lisbon"). Glued words, citation marks and ALL-CAPS lines are repaired, and code blocks are skipped. Smart filter: table pipes, markup and symbols are not read. Menu → **Tables**, **Pauses** and **Speech filter** to adjust.
-- **Reading marker:** a highlighter follows the sentence being read in the app or web page it came from (scrolling web pages along), and the bar shows the sentence with the current word marked.
+- **Structure-aware reading:** headings, paragraphs and lists get their own pauses; tables are announced with their columns and each row is read against its headers ("Ana: Age 31, City Lisbon"). Glued words, citation marks and ALL-CAPS lines are repaired. Code blocks, formulas (LaTeX `$$…$$`, maths lines from PDFs, MathML/KaTeX/MathJax on web pages) and Chinese, Japanese or Korean text are skipped with a short note ("Formula skipped.", "Japanese text skipped."), once per run; a formula inside a sentence is said as "formula", and a few CJK characters inside a Latin sentence are left out. Formulas are only skipped by the voice: notes keep them as Markdown LaTeX (`$…$` in a sentence, `$$ … $$` on their own lines), so they render in Obsidian, Typora or GitHub. Web maths is turned into LaTeX (Wikipedia's TeX, or built from MathML fractions, roots and scripts), and maths lines from PDFs are converted (x² + ∑ᵢ αᵢ → `x^{2} + \sum_{i} \alpha_{i}`). Smart filter: table pipes, markup and symbols are not read. Menu → **Tables**, **Pauses** and **Speech filter** to adjust.
+- **Reading marker:** a highlighter follows the sentence being read in the app or web page it came from (scrolling web pages along), and the bar shows the sentence with the current word marked. It shows only on that page: switch to another app, window or browser tab and it hides; come back and it returns.
+- **Transcript mini player:** a floating window, top-right until you move it, shows the text being read in large type, following along sentence by sentence (read text fades, the current word is marked). It stays put while you switch tabs or apps, so you don't lose your place. Click a paragraph to read from there; A−/A+ for size; buttons to save for review or copy as Markdown. Menu → *Show transcript in a mini player* turns it off.
+- **Smart skim (⌃⌥S, or ✦ on the bar for long selections):** the page is split into numbered blocks and a model picks the ones worth reading for a quick summary, answering with block numbers so every passage is the page's own words. The passages are marked in green on the page, read aloud, shown in the mini player with a one-line summary, and can be saved as a lesson or copied as a Markdown note. Picked by **Gemini** by default (the page text is sent to Google; needs your key). Without a key, or if Gemini fails, **Apple Intelligence** on your Mac picks instead, else HoverRead's own picker (no model). For skims that never leave your Mac, choose *On this Mac* or *Apple Intelligence*. Menu → *Smart skim* for the model, the length (a tenth, a fifth or a third of the page) and whether to read aloud.
 - **While listening:** previous/next section and slower/faster buttons in the bar. A speed change carries on from where you are.
 - **Save as audio:** menu → *Save last reading as audio…* writes an .m4a with your voice and pauses, about 10× faster than real time on an M2.
 
@@ -70,8 +73,8 @@ Links: `hoverread://speak?text=…`, `stop`, `review`, `lesson?url=…`, `read-c
 - A settings window and a model manager.
 
 ## Privacy
-Speech, card picking, grading by default, scheduling and storage all stay on your Mac. Lessons live in `~/Library/Application Support/HoverRead/review/`. Only two things can reach the network, and only after you opt in:
-- **Gemini** card writing (the lesson's title and text), grading (the question, its key points and your answer) and the knowledge graph (titles, summaries and key terms).
+Speech, card picking, grading by default, scheduling and storage all stay on your Mac. Lessons live in `~/Library/Application Support/HoverRead/review/`. Only two things can reach the network. Smart skims use Gemini by default; everything else needs you to opt in:
+- **Gemini** smart skim (the page text; Gemini is the default for skims, so switch to *On this Mac* under menu → Smart skim to keep pages local), card writing (the lesson's title and text), grading (the question, its key points and your answer) and the knowledge graph (titles, summaries and key terms).
 - **Make a lesson from a link** loads the page you gave it.
 
 ## Requirements
@@ -83,7 +86,7 @@ Speech, card picking, grading by default, scheduling and storage all stay on you
 ```sh
 scripts/build-app.sh          # downloads + verifies the ptts runtime, builds and signs build/HoverRead.app
 open build/HoverRead.app      # grant Accessibility when asked (or use clipboard mode)
-swift run HoverReadChecks     # fixture checks: filter, tables, chunking, WAV, cards, FSRS, Obsidian, DOM, API
+swift run HoverReadChecks     # fixture checks: filter, tables, chunking, WAV, cards, FSRS, Obsidian, DOM, API, skim
 ```
 
 Developer flags:
@@ -96,6 +99,8 @@ build/HoverRead.app/Contents/MacOS/HoverRead --self-test   # silent end-to-end s
 .build/debug/HoverRead --obsidian-export <vault> [--graph]  # write lesson notes (and a Gemini concept graph) into a vault
 .build/debug/HoverRead --export-audio in.txt out.m4a        # "Save as audio" from the command line
 .build/debug/HoverRead --skip-test                          # muted check of section skipping and speed changes
+.build/debug/HoverRead --skim page.txt [gemini|auto|apple|onDevice] [brief|standard|detailed]  # a smart skim of a page
+.build/debug/HoverRead --render-transcript /tmp/shots       # the transcript mini player as PNGs
 ```
 
 ## Getting the TTS model

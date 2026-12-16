@@ -59,14 +59,26 @@ public enum SpeechPlanner {
         }
 
         let words = Announcements(language: options.language, strict: mode == .strict)
-        let text = SmartFilter.stripMarkup(SmartFilter.normalize(input))
+        // Formulas are found before normalizing, which folds ², 𝑥 and the like into plain letters.
+        let text = SmartFilter.stripMarkup(SmartFilter.normalize(NonSpeech.markFormulas(input)))
         var segments: [SpeechSegment] = []
         var paragraph: [String] = []
         var table: [[String]] = []
         var headerMarked = false
         var inFence = false
+        /// Inside `$$ … $$`, `\[ … \]` or `\begin{…} … \end{…}`.
+        var inMath = false
+
+        func note(_ text: String) {
+            segments.append(SpeechSegment(kind: .note, text: text, pauseAfter: basePause[.note]!))
+        }
 
         func emit(_ kind: SpeechSegment.Kind, _ raw: String) {
+            // Chinese, Japanese or Korean: skipped when it's most of the text, else left out of it.
+            var raw = raw
+            let cjk = NonSpeech.cjk(in: raw)
+            if cjk.share >= NonSpeech.cjkSkipShare, let language = cjk.language { note(words.cjkSkipped(language)); return }
+            if cjk.share > 0 { raw = NonSpeech.stripCJK(raw) }
             let spoken = SmartFilter.speakable(TextRepair.fix(raw), mode: mode)
             guard !spoken.isEmpty else { return }
             segments.append(SpeechSegment(kind: kind, text: SmartFilter.finish(spoken, mode: mode), pauseAfter: basePause[kind]!))
@@ -100,6 +112,20 @@ public enum SpeechPlanner {
                 continue
             }
             if inFence { continue }
+            // Display maths: announced once, not read.
+            if inMath {
+                if trimmed.hasSuffix("$$") || trimmed.hasPrefix("\\]") || trimmed.hasPrefix("\\end{") { inMath = false }
+                continue
+            }
+            if trimmed.hasPrefix("$$") || trimmed.hasPrefix("\\[") || trimmed.hasPrefix("\\begin{") {
+                flushParagraph(); flushTable()
+                note(words.formulaSkipped)
+                let oneLine = (trimmed.hasPrefix("$$") && trimmed.count > 4 && trimmed.hasSuffix("$$"))
+                    || (trimmed.hasPrefix("\\[") && trimmed.hasSuffix("\\]"))
+                    || (trimmed.hasPrefix("\\begin{") && trimmed.contains("\\end{"))
+                if !oneLine { inMath = true }
+                continue
+            }
             if trimmed.isEmpty { flushParagraph(); flushTable(); continue }
             if SmartFilter.isRuleLine(trimmed) {
                 flushParagraph()
@@ -107,14 +133,22 @@ public enum SpeechPlanner {
                 continue
             }
 
-            let (line, marker) = SmartFilter.stripLineMarkers(rawLine)
+            let (marked, marker) = SmartFilter.stripLineMarkers(rawLine)
+            // Inline maths ($…$, or a formula the article reader found) becomes a short word.
+            let line = marked.replacingOccurrences(of: NonSpeech.inlineFormula, with: words.formulaWord)
             let cells = SmartFilter.splitCells(line)
             if cells.count > 1 {
                 flushParagraph()
-                table.append(cells)
+                table.append(cells.map { NonSpeech.stripCJK($0) })
                 continue
             }
             flushTable()
+            // A line that is a formula (PDFs, plain text, web maths): announced, not read.
+            if line.trimmingCharacters(in: .whitespaces) == NonSpeech.displayFormula {
+                flushParagraph()
+                note(words.formulaSkipped)
+                continue
+            }
             switch marker {
             case .heading:
                 flushParagraph(); emit(.heading, line)
@@ -132,6 +166,11 @@ public enum SpeechPlanner {
         }
         flushParagraph()
         flushTable()
+
+        // One note for a run of the same skipped thing ("Formula skipped." once, not five times).
+        segments = segments.enumerated().filter { i, seg in
+            !(seg.kind == .note && i > 0 && segments[i - 1].kind == .note && segments[i - 1].text == seg.text)
+        }.map(\.1)
 
         // The last item of a list gets a paragraph-sized pause.
         for i in segments.indices where segments[i].kind == .listItem {
@@ -231,6 +270,37 @@ struct Announcements {
         case "pt": return end("Tabela omitida")
         default: return end("Table skipped")
         }
+    }
+
+    var formulaSkipped: String {
+        switch language {
+        case "fr": return end("Formule ignorée")
+        case "de": return end("Formel übersprungen")
+        case "es": return end("Fórmula omitida")
+        case "pt": return end("Fórmula omitida")
+        default: return end("Formula skipped")
+        }
+    }
+
+    /// Said in place of a formula inside a sentence.
+    var formulaWord: String {
+        switch language {
+        case "fr": return "formule"
+        case "de": return "Formel"
+        case "es", "pt": return "fórmula"
+        default: return "formula"
+        }
+    }
+
+    func cjkSkipped(_ cjk: NonSpeech.CJK) -> String {
+        let names: [String: [NonSpeech.CJK: String]] = [
+            "fr": [.chinese: "Texte chinois ignoré", .japanese: "Texte japonais ignoré", .korean: "Texte coréen ignoré"],
+            "de": [.chinese: "Chinesischer Text übersprungen", .japanese: "Japanischer Text übersprungen", .korean: "Koreanischer Text übersprungen"],
+            "es": [.chinese: "Texto en chino omitido", .japanese: "Texto en japonés omitido", .korean: "Texto en coreano omitido"],
+            "pt": [.chinese: "Texto em chinês omitido", .japanese: "Texto em japonês omitido", .korean: "Texto em coreano omitido"],
+        ]
+        let english: [NonSpeech.CJK: String] = [.chinese: "Chinese text skipped", .japanese: "Japanese text skipped", .korean: "Korean text skipped"]
+        return end((names[language] ?? english)[cjk] ?? "Text skipped")
     }
 
     func tableIntro(rows: Int, columns: [String]) -> String {

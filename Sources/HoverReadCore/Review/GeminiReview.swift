@@ -234,7 +234,7 @@ public enum GeminiReview {
         ["type": "OBJECT", "properties": properties, "required": required]
     }
 
-    private static func body(system: String, user: String, schema: [String: Any], temperature: Double) -> Data {
+    static func body(system: String, user: String, schema: [String: Any], temperature: Double) -> Data {
         let body: [String: Any] = [
             "systemInstruction": ["parts": [["text": system]]],
             "contents": [["role": "user", "parts": [["text": user]]]],

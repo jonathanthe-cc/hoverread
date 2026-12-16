@@ -24,6 +24,8 @@ struct CapturedSelection {
     var url: String? = nil
     var pageTitle: String? = nil
     var section: String? = nil
+    /// Set when this is a smart skim of a page: its passages, summary and counts.
+    var skim: Skim.Result? = nil
 }
 
 /// Reads the selected text under a screen point through the Accessibility API.
