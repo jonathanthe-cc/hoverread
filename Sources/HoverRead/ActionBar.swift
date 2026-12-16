@@ -8,6 +8,8 @@ final class ActionBarModel: ObservableObject {
     @Published var selection: CapturedSelection?
     @Published var filter: FilterMode = .smart
     @Published var showPreview = false
+    /// Detected language of the selection, which decides the voice list shown.
+    @Published var language = "en"
 
     var preview: String {
         guard let text = selection?.text else { return "" }
@@ -26,6 +28,7 @@ final class ActionBar {
 
     init(speech: SpeechController) {
         self.speech = speech
+        let voices = speech.voices
         panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                         backing: .buffered, defer: true)
         panel.level = .statusBar
@@ -36,8 +39,12 @@ final class ActionBar {
         panel.becomesKeyOnlyIfNeeded = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
 
-        let view = ActionBarView(model: model, speech: speech,
+        let view = ActionBarView(model: model, speech: speech, voices: voices,
                                  onSpeak: { [weak self] in self?.speak() },
+                                 onVoiceChange: { [weak self] in
+                                     self?.speak()
+                                     DispatchQueue.main.async { self?.fitToContent() } // the voice name's width changed
+                                 },
                                  onStop: { [weak self] in self?.speech.stop() },
                                  onResize: { [weak self] in self?.fitToContent() })
         panel.contentView = FirstClickHostingView(rootView: view)
@@ -49,6 +56,7 @@ final class ActionBar {
     func show(_ selection: CapturedSelection) {
         model.selection = selection
         model.showPreview = false
+        model.language = TextChunker.language(of: SmartFilter.apply(String(selection.text.prefix(2000)), mode: .smart))
         fitToContent(anchorAtPointer: true)
         panel.orderFrontRegardless()
         startWatchingPointer()
@@ -116,7 +124,9 @@ private final class FirstClickHostingView<Content: View>: NSHostingView<Content>
 private struct ActionBarView: View {
     @ObservedObject var model: ActionBarModel
     @ObservedObject var speech: SpeechController
+    @ObservedObject var voices: VoiceSettings
     let onSpeak: () -> Void
+    let onVoiceChange: () -> Void
     let onStop: () -> Void
     let onResize: () -> Void
 
@@ -128,6 +138,8 @@ private struct ActionBarView: View {
                 } else {
                     BarButton(title: "Speak", symbol: "play.fill", action: onSpeak)
                 }
+                Divider().frame(height: 16).padding(.horizontal, 2)
+                VoiceSwitcher(language: model.language, voices: voices, onChange: onVoiceChange)
                 Divider().frame(height: 16).padding(.horizontal, 2)
                 BarButton(title: nil, symbol: model.showPreview ? "chevron.up" : "text.alignleft",
                           help: "Preview what will be spoken") {
@@ -148,7 +160,7 @@ private struct ActionBarView: View {
                 }
                 .frame(width: 320, height: 140)
                 if let sel = model.selection {
-                    Text("\(sel.appName) · \(sel.source == .clipboard ? "via ⌘C" : "via Accessibility") · \(model.filter.rawValue) filter")
+                    Text("\(sel.appName) · \(sel.source == .clipboard ? "via ⌘C" : "via Accessibility") · \(VoiceSettings.languageNames[model.language] ?? model.language) · \(model.filter.rawValue) filter")
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 8)
@@ -184,5 +196,50 @@ private struct BarButton: View {
         .onHover { hovering = $0 }
         .help(help ?? title ?? "")
         .accessibilityLabel(title ?? help ?? "")
+    }
+}
+
+/// ‹ Voice name › : arrows step through the voices for the selection's language and re-read at once;
+/// the name opens the full list.
+private struct VoiceSwitcher: View {
+    let language: String
+    @ObservedObject var voices: VoiceSettings
+    let onChange: () -> Void
+
+    var body: some View {
+        let current = voices.voice(for: language)
+        HStack(spacing: 0) {
+            BarButton(title: nil, symbol: "chevron.left", help: "Previous voice") {
+                voices.step(-1, language: language); onChange()
+            }
+            Menu {
+                let all = voices.voices(for: language)
+                ForEach(["", "female", "male"], id: \.self) { gender in
+                    let group = all.filter { $0.gender == gender }
+                    if !group.isEmpty {
+                        Section(gender.isEmpty ? "Model" : gender.capitalized) {
+                            ForEach(group) { v in
+                                Button {
+                                    voices.select(v); onChange()
+                                } label: {
+                                    Text(v.id == current.id ? "✓ \(v.name)" : v.name)
+                                    Text(v.detail.isEmpty ? v.description : "\(v.detail) — \(v.description)")
+                                }
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Text(current.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .padding(.horizontal, 4)
+            .help("\(VoiceSettings.languageNames[language] ?? language) voice: \(current.description)")
+            BarButton(title: nil, symbol: "chevron.right", help: "Next voice") {
+                voices.step(1, language: language); onChange()
+            }
+        }
     }
 }

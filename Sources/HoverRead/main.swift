@@ -17,7 +17,9 @@ if CommandLine.arguments.contains("--self-test") {
         exit(1)
     }
     print("runtime: \(runtime.path)\nmodel: \(model.path)")
-    let engine = PhononEngine(runtime: runtime, model: model)
+    let catalog = VoiceCatalog.load()
+    print("voices: \(catalog.map { "\($0.key) \($0.value.count)" }.sorted().joined(separator: ", "))")
+    let engine = PhononEngine(runtime: runtime, model: model, voiceCatalog: VoiceCatalog.directory())
     let semaphore = DispatchSemaphore(value: 0)
     var ok = true
     Task.detached {
@@ -31,6 +33,16 @@ if CommandLine.arguments.contains("--self-test") {
                 print("  FAIL [\(lang)] \(text): \(error)"); ok = false
             }
         }
+        // A catalog voice with Expressive delivery and Faster pace.
+        if let zoey = catalog["en"]?.first(where: { $0.name == "Zoey" }) {
+            let start = Date()
+            do {
+                let audio = try await engine.synthesize("Wait, you actually finished it? That's amazing!", language: "en",
+                    options: .init(voiceID: zoey.id, temperature: Delivery.expressive.temperature,
+                                   seed: 12345, durationDelta: Pace.faster.durationDelta))
+                print(String(format: "  [en, Zoey, expressive, faster] %.2fs audio in %.2fs", audio.duration, Date().timeIntervalSince(start)))
+            } catch { print("  FAIL voice test: \(error)"); ok = false }
+        } else { print("  FAIL: Zoey not in local catalog"); ok = false }
         semaphore.signal()
     }
     semaphore.wait()

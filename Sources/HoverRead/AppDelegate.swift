@@ -28,7 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        speech = SpeechController()
+        speech = SpeechController(voices: VoiceSettings())
         bar = ActionBar(speech: speech)
         bar.model.filter = filterMode
 
@@ -125,11 +125,92 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(filterItem)
 
         menu.addItem(.separator())
-        let engine = NSMenuItem(title: "Voice: \(speech.engineDescription)", action: nil, keyEquivalent: "")
+        addVoiceMenus(to: menu)
+        menu.addItem(.separator())
+        let engine = NSMenuItem(title: "Engine: \(speech.engineDescription)", action: nil, keyEquivalent: "")
         engine.isEnabled = false
         menu.addItem(engine)
         menu.addItem(.separator())
         menu.addItem(item("Quit HoverRead", #selector(quit), key: "q"))
+    }
+
+    // MARK: - Voices, delivery, speed
+
+    private func addVoiceMenus(to menu: NSMenu) {
+        let settings = speech.voices
+        let voicesItem = NSMenuItem(title: "Voices", action: nil, keyEquivalent: "")
+        let voicesMenu = NSMenu()
+        if settings.catalog.isEmpty {
+            let note = NSMenuItem(title: "Only the built-in voice: run scripts/fetch-voices.sh", action: nil, keyEquivalent: "")
+            note.isEnabled = false
+            voicesMenu.addItem(note)
+        }
+        let hint = NSMenuItem(title: "Choosing a voice plays a sample", action: nil, keyEquivalent: "")
+        hint.isEnabled = false
+        voicesMenu.addItem(hint)
+        voicesMenu.addItem(.separator())
+        for lang in ["en", "fr", "de", "es", "pt"] {
+            let current = settings.voice(for: lang)
+            let langItem = NSMenuItem(title: "\(VoiceSettings.languageNames[lang] ?? lang): \(current.name)", action: nil, keyEquivalent: "")
+            let langMenu = NSMenu()
+            var lastGender: String?
+            for v in settings.voices(for: lang) {
+                if v.gender != lastGender {
+                    if lastGender != nil { langMenu.addItem(.separator()) }
+                    langMenu.addItem(NSMenuItem.sectionHeader(title: v.gender.isEmpty ? "Model" : v.gender.capitalized))
+                    lastGender = v.gender
+                }
+                let i = item(v.detail.isEmpty ? v.name : "\(v.name)  ·  \(v.detail)", #selector(chooseVoice(_:)))
+                i.representedObject = v
+                i.toolTip = v.description
+                i.state = v.id == current.id ? .on : .off
+                langMenu.addItem(i)
+            }
+            langItem.submenu = langMenu
+            voicesMenu.addItem(langItem)
+        }
+        voicesItem.submenu = voicesMenu
+        menu.addItem(voicesItem)
+
+        let deliveryItem = NSMenuItem(title: "Delivery", action: nil, keyEquivalent: "")
+        let deliveryMenu = NSMenu()
+        for d in Delivery.allCases {
+            let i = item(d.title, #selector(chooseDelivery(_:)))
+            i.representedObject = d.rawValue
+            i.state = settings.delivery == d ? .on : .off
+            deliveryMenu.addItem(i)
+        }
+        deliveryItem.submenu = deliveryMenu
+        menu.addItem(deliveryItem)
+
+        let paceItem = NSMenuItem(title: "Speed", action: nil, keyEquivalent: "")
+        let paceMenu = NSMenu()
+        for p in Pace.allCases {
+            let i = item(p.title, #selector(choosePace(_:)))
+            i.representedObject = p.rawValue
+            i.state = settings.pace == p ? .on : .off
+            paceMenu.addItem(i)
+        }
+        paceItem.submenu = paceMenu
+        menu.addItem(paceItem)
+    }
+
+    @objc private func chooseVoice(_ sender: NSMenuItem) {
+        guard let v = sender.representedObject as? Voice else { return }
+        speech.voices.select(v)
+        speech.preview(v)
+    }
+
+    @objc private func chooseDelivery(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let d = Delivery(rawValue: raw) else { return }
+        speech.voices.delivery = d
+        speech.preview(speech.voices.voice(for: "en"))
+    }
+
+    @objc private func choosePace(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let p = Pace(rawValue: raw) else { return }
+        speech.voices.pace = p
+        speech.preview(speech.voices.voice(for: "en"))
     }
 
     private func item(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {

@@ -8,6 +8,7 @@ final class SpeechController: ObservableObject {
     @Published private(set) var isSpeaking = false
     @Published private(set) var engineDescription = ""
 
+    let voices: VoiceSettings
     private let phonon: PhononEngine?
     private let player = AudioPlayer()
     private let systemVoice = AVSpeechSynthesizer()
@@ -19,9 +20,10 @@ final class SpeechController: ObservableObject {
     /// Don't synthesize further ahead than this many seconds of audio.
     private let lookaheadSeconds = 20.0
 
-    init() {
+    init(voices: VoiceSettings) {
+        self.voices = voices
         if let runtime = ModelLocator.runtime(), let model = ModelLocator.modelDirectory() {
-            phonon = PhononEngine(runtime: runtime, model: model)
+            phonon = PhononEngine(runtime: runtime, model: model, voiceCatalog: voices.catalogDirectory)
             engineDescription = phonon!.displayName
         } else {
             phonon = nil
@@ -37,10 +39,21 @@ final class SpeechController: ObservableObject {
     var usesPhonon: Bool { phonon != nil }
 
     func speak(_ raw: String, filter: FilterMode) {
-        stop()
         let text = SmartFilter.apply(raw, mode: filter)
+        speakFiltered(text, language: TextChunker.language(of: text), voice: nil)
+    }
+
+    /// Plays a short sample in `voice` (used when choosing a voice).
+    func preview(_ voice: Voice) {
+        speakFiltered(voices.sampleText(for: voice), language: voice.language, voice: voice)
+    }
+
+    private func speakFiltered(_ text: String, language: String, voice explicitVoice: Voice?) {
+        stop()
         guard !text.isEmpty else { return }
-        let language = TextChunker.language(of: text)
+        let voice = explicitVoice ?? voices.voice(for: language)
+        let delivery = voices.delivery
+        let pace = voices.pace
         generation += 1
         let gen = generation
         isSpeaking = true
@@ -62,7 +75,12 @@ final class SpeechController: ObservableObject {
                 }
                 if Task.isCancelled { return }
                 do {
-                    let audio = try await phonon.synthesize(chunk, language: language)
+                    let options = PhononEngine.Options(
+                        voiceID: voice.isBuiltIn ? nil : voice.id,
+                        temperature: delivery.temperature,
+                        seed: delivery.variesSeed ? UInt64.random(in: 1...UInt64(UInt32.max)) : nil,
+                        durationDelta: pace.durationDelta)
+                    let audio = try await phonon.synthesize(chunk, language: language, options: options)
                     guard let self, gen == self.generation, !Task.isCancelled else { return }
                     self.player.enqueue(audio)
                 } catch {

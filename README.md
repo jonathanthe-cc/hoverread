@@ -33,7 +33,8 @@ The model is gated and **not** included in this repo.
    uvx --from huggingface_hub hf download gradium/phonon-40m-multilingual \
      --local-dir models/phonon-40m-multilingual
    ```
-4. Quick test:
+4. Voices (Apache-2.0, 107 voices for en/fr/de/es/pt, ~26 MB): `scripts/fetch-voices.sh`
+5. Quick test:
    ```sh
    uvx ptts --model ./models/phonon-40m-multilingual --lang en --quant q8 "Hello" -o hello.wav
    ```

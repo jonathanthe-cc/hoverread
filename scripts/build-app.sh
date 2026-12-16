@@ -37,4 +37,11 @@ if [[ ! -e "$MODEL_DST" && -f models/phonon-40m-multilingual/config.json ]]; the
   echo "Linked model: $MODEL_DST → models/phonon-40m-multilingual"
 fi
 
+VOICES_DST="$HOME/Library/Application Support/HoverRead/voices"
+if [[ ! -e "$VOICES_DST" && -f models/phonon-voices/voices.jsonl ]]; then
+  mkdir -p "${VOICES_DST:h}"
+  ln -s "$ROOT/models/phonon-voices" "$VOICES_DST"
+  echo "Linked voices: $VOICES_DST → models/phonon-voices"
+fi
+
 echo "Built $APP (signed: ${IDENTITY:0:17}…)"

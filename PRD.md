@@ -101,6 +101,8 @@ The target TTS model is [gradium/phonon-40m-multilingual](https://huggingface.co
 | F3.4 | Split long text into sentences and synthesize them in a queue; Stop cancels the queue at once. |
 | F3.5 | Pick the language automatically with `NLLanguageRecognizer`, limited to en/fr/de/es/pt, with a manual override. |
 | F3.6 | Settings: voice, speed, quantization (q8 default, q4k for lower memory), device (auto/cpu/metal). |
+| F3.6a | **Voices:** 107 catalog voices (gradium/phonon-voices, Apache-2.0) for en/fr/de/es/pt, downloaded once and used offline. One voice per language, chosen automatically from the detected language. Switching: ‹ name › on the action bar steps through voices and re-reads at once; the name opens the full list; menu bar → Voices plays a sample on choice. |
+| F3.6b | **Delivery:** Steady (temperature 0.3, fixed seed: identical every time), Natural (0.5, new seed per sentence; default), Expressive (0.75). **Speed:** `duration_delta` −0.3 / −0.15 / 0 / +0.15 (measured −22% to +10% duration; values above +0.15 add nothing). |
 | F3.7 | Model manager: show model status, download with progress (asks for the user's Hugging Face sign-in because the model is gated), verify file hashes, delete. |
 | F3.8 | If the model is missing or fails, fall back to `AVSpeechSynthesizer` and say so in the menu. |
 

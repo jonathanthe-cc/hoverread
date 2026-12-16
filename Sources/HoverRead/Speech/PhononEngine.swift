@@ -42,22 +42,35 @@ final class PhononEngine {
         let description: String
     }
 
+    struct Options {
+        var voiceID: String?            // catalog voice ID; nil = the model's built-in voice
+        var temperature: Double = 0.3
+        var seed: UInt64?               // nil = the runtime's fixed default seed
+        var durationDelta: Double = 0
+    }
+
     let runtime: URL
     let model: URL
-    var voice: String?
+    let voiceCatalog: URL?
 
-    init(runtime: URL, model: URL) {
+    init(runtime: URL, model: URL, voiceCatalog: URL?) {
         self.runtime = runtime
         self.model = model
+        self.voiceCatalog = voiceCatalog
     }
 
     var displayName: String { "Phonon 40m multilingual (on device)" }
 
-    func synthesize(_ text: String, language: String) async throws -> PCMAudio {
+    func synthesize(_ text: String, language: String, options: Options = Options()) async throws -> PCMAudio {
         let process = Process()
         process.executableURL = runtime
-        var args = ["--model", model.path, "--lang", language, "--quant", "q8", "-o", "/dev/stdout"]
-        if let voice { args += ["--voice", voice] }
+        var args = ["--model", model.path, "--lang", language, "--quant", "q8", "-o", "/dev/stdout",
+                    "--temperature", String(format: "%.2f", options.temperature)]
+        if let id = options.voiceID, !id.isEmpty, let catalog = voiceCatalog {
+            args += ["--voice-catalog", catalog.path, "--voice", id]
+        }
+        if let seed = options.seed { args += ["--seed", String(seed)] }
+        if options.durationDelta != 0 { args += ["--condition", String(format: "duration_delta=%.2f", options.durationDelta)] }
         args += ["--", text] // "--" so text starting with "-" isn't read as an option
         process.arguments = args
         var env = ProcessInfo.processInfo.environment
