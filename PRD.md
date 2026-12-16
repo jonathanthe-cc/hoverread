@@ -163,6 +163,9 @@ The filter turns raw selected text into clean, speakable text. It runs before TT
 | F6.5 | Before the first call, show a one-time notice that the passage is sent to Google. |
 | F6.6 | If there is no key or no network, the button explains why and links to Settings. |
 
+### 5.6b Review (F8)
+Spaced review of what you read: lessons per page or concept, flashcards (fill in the blank, multiple choice, own words), reminders with a soft chime. Full requirements: [docs/PRD-review.md](docs/PRD-review.md).
+
 ### 5.7 Settings (F7)
 General (launch at login, hover dwell time, hotkey, app blocklist), Speech (voice, speed, filter mode, model manager), Gemini (API key, model, quick prompts), Notes (storage location, export).
 
@@ -206,6 +209,7 @@ Data flow: pointer dwell → AX read → selection → action bar → (SmartFilt
 | M3 Speech | SmartFilter + PhononEngine + player + fallback | Built; 44 checks pass; first audio ~0.3 s on M2 |
 | M4 Notes | NoteStore, sidebar, search, export | S4, S6 pass |
 | M5 Gemini | Keychain, client, streaming panel, save to note | S5 passes |
+| M5b Review | Lessons, flashcards, schedule, reminders, chime ([PRD](docs/PRD-review.md)) | Built 2026-12-16; awaiting hands-on use |
 | M6 Release | Settings polish, signing, notarization, DMG, README | v0.1.0 tagged on GitHub |
 
 ## 9. Success metrics (measured locally, opt-in display only)

@@ -12,6 +12,8 @@ final class ActionBarModel: ObservableObject {
     @Published var language = "en"
     /// How tables are read, mirrored from the voice settings so the preview matches what is spoken.
     @Published var tableStyle: HoverReadCore.TableStyle = .withHeaders
+    /// What happened when you saved the selection for review, shown on the cards button for a moment.
+    @Published var reviewNote: String?
 
     /// The reading plan, one spoken part per line, so you can see how it will be phrased.
     var preview: String {
@@ -36,6 +38,10 @@ final class ActionBar {
     private let speech: SpeechController
     private var watchTimer: Timer?
     private var awaySince: Date?
+    /// Saves the selection as a review lesson; returns a short note ("Saved for review").
+    var onSaveForReview: (CapturedSelection) -> String = { _ in "" }
+    /// Called when you press Speak, so listening to an article can make it a lesson.
+    var onSpeak: (CapturedSelection) -> Void = { _ in }
 
     init(speech: SpeechController) {
         self.speech = speech
@@ -57,6 +63,7 @@ final class ActionBar {
                                      DispatchQueue.main.async { self?.fitToContent() } // the voice name's width changed
                                  },
                                  onStop: { [weak self] in self?.speech.stop() },
+                                 onSaveForReview: { [weak self] in self?.saveForReview() },
                                  onResize: { [weak self] in self?.fitToContent() })
         panel.contentView = FirstClickHostingView(rootView: view)
     }
@@ -67,6 +74,7 @@ final class ActionBar {
     func show(_ selection: CapturedSelection) {
         model.selection = selection
         model.showPreview = false
+        model.reviewNote = nil
         model.tableStyle = speech.voices.tableStyle
         model.language = TextChunker.language(of: SmartFilter.apply(String(selection.text.prefix(2000)), mode: .smart))
         fitToContent(anchorAtPointer: true)
@@ -84,6 +92,13 @@ final class ActionBar {
     func speak() {
         guard let text = model.selection?.text else { return }
         speech.speak(text, filter: model.filter, locator: model.selection?.locator)
+        if let sel = model.selection { onSpeak(sel) }
+    }
+
+    private func saveForReview() {
+        guard let sel = model.selection else { return }
+        model.reviewNote = onSaveForReview(sel)
+        DispatchQueue.main.async { self.fitToContent() }
     }
 
     // MARK: - Layout
@@ -140,6 +155,7 @@ private struct ActionBarView: View {
     let onSpeak: () -> Void
     let onVoiceChange: () -> Void
     let onStop: () -> Void
+    let onSaveForReview: () -> Void
     let onResize: () -> Void
 
     var body: some View {
@@ -164,6 +180,16 @@ private struct ActionBarView: View {
                 Divider().frame(height: 16).padding(.horizontal, 2)
                 VoiceSwitcher(language: model.language, voices: voices, onChange: onVoiceChange)
                 Divider().frame(height: 16).padding(.horizontal, 2)
+                if let note = model.reviewNote {
+                    Label(note, systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .transition(.opacity)
+                } else {
+                    BarButton(title: nil, symbol: "rectangle.stack.badge.plus",
+                              help: "Save for review: makes flashcards from this and reminds you to review them", action: onSaveForReview)
+                }
                 BarButton(title: nil, symbol: model.showPreview ? "chevron.up" : "text.alignleft",
                           help: "Preview what will be spoken") {
                     model.showPreview.toggle()

@@ -20,6 +20,10 @@ struct CapturedSelection {
     var detail: String? = nil
     /// Where the text is on screen, for the reading marker. Nil when unknown (clipboard, PDF pages).
     var locator: TextLocator? = nil
+    /// For web articles: the page's address, title and the section read (for review lessons).
+    var url: String? = nil
+    var pageTitle: String? = nil
+    var section: String? = nil
 }
 
 /// Reads the selected text under a screen point through the Accessibility API.
@@ -300,6 +304,13 @@ final class SelectionReader {
         guard case .selection(var sel) = capture(article.text, bounds: visibleArea(of: webArea), element: webArea,
                                                   pid: pid, restoreTables: false, label: label) else { return .nothing }
         sel.detail = article.skippedSummary
+        sel.pageTitle = article.title ?? sel.windowTitle
+        sel.section = article.section
+        var url: CFTypeRef?
+        if AXUIElementCopyAttributeValue(webArea, kAXURLAttribute as CFString, &url) == .success, let url,
+           CFGetTypeID(url) == CFURLGetTypeID() {
+            sel.url = (url as! CFURL as URL).absoluteString
+        }
         sel.locator = TextLocator(.pieces(article.sourceRefs.filter { texts.indices.contains($0) }.map { texts[$0] }), container: webArea)
         return .selection(sel)
     }

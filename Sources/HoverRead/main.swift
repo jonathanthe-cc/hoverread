@@ -1,6 +1,35 @@
 import AppKit
 import HoverReadCore
 
+// `HoverRead --render-review <dir>`: draws the review screens to PNGs (cards from <dir>/page.txt).
+if let i = CommandLine.arguments.firstIndex(of: "--render-review"), CommandLine.arguments.count > i + 1 {
+    _ = NSApplication.shared
+    MainActor.assumeIsolated { ReviewSnapshots.render(to: URL(fileURLWithPath: CommandLine.arguments[i + 1])) }
+    exit(0)
+}
+
+// `HoverRead --review-gemini <page.txt>`: asks Gemini for cards for a page and grades a sample answer.
+if let i = CommandLine.arguments.firstIndex(of: "--review-gemini"), CommandLine.arguments.count > i + 1 {
+    let text = (try? String(contentsOfFile: CommandLine.arguments[i + 1], encoding: .utf8)) ?? ""
+    let semaphore = DispatchSemaphore(value: 0)
+    Task.detached {
+        do {
+            let start = Date()
+            let data = try await GeminiClient.generate(GeminiReview.questionsRequest(title: "Basic concepts of flexbox", text: text, focus: nil))
+            guard let cards = GeminiReview.parseQuestions(data) else { print("FAIL: unusable cards"); exit(1) }
+            print(String(format: "%d cards from %@ in %.1fs", cards.count, GeminiClient.model, Date().timeIntervalSince(start)))
+            for c in cards { print("[\(c.kind)] \(c.prompt)\n   → \(c.answer) \(c.options) \(c.accepted) \(c.keyPoints)") }
+            if let explain = cards.first(where: { $0.kind == .explain }) {
+                let g = try await GeminiClient.generate(GeminiReview.gradeRequest(explain, answer: "Flexbox lays items out in one direction at a time."))
+                print("grade:", GeminiReview.parseGrade(g).map { "\($0.score) \($0.feedback) missed: \($0.missed.count)" } ?? "FAIL")
+            }
+        } catch { print("FAIL: \(error.localizedDescription)") }
+        semaphore.signal()
+    }
+    semaphore.wait()
+    exit(0)
+}
+
 // `HoverRead --self-test`: runs filter → chunking → Phonon synthesis without playing audio,
 // to check the bundled runtime and model from inside the built app.
 if CommandLine.arguments.contains("--self-test") {

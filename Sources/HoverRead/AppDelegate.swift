@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var speech: SpeechController!
     private var bar: ActionBar!
     private var marker: ReadingMarker!
+    private var review: ReviewCenter!
     private var cancellables = Set<AnyCancellable>()
     private var trustTimer: Timer?
     private var lastSelection: CapturedSelection?
@@ -47,6 +48,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         marker.isEnabled = showMarker
         marker.follows = markerFollows
         bar.model.filter = filterMode
+        review = ReviewCenter(speech: speech)
+        bar.onSaveForReview = { [weak self] sel in
+            guard let self else { return "" }
+            switch self.review.add(sel, automatic: false) {
+            case .added: return "Saved for review"
+            case .alreadySaved: return "Already in reviews"
+            case .tooShort: return "Too short for cards"
+            }
+        }
+        bar.onSpeak = { [weak self] sel in self?.review.listening(to: sel) }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
@@ -123,6 +134,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("Read page or section under pointer (⌃⌥A)", #selector(readPage)))
         menu.addItem(item("Read article in front window", #selector(readArticle)))
         menu.addItem(.separator())
+        let dueCount = review.due.count
+        let reviewItem = item(dueCount > 0 ? "Review lessons… (\(dueCount) due)" : "Review lessons…", #selector(openReview))
+        reviewItem.image = NSImage(systemSymbolName: "rectangle.stack", accessibilityDescription: nil)
+        menu.addItem(reviewItem)
+        addReviewMenu(to: menu)
+        menu.addItem(.separator())
 
         let hover = item("Show actions on hover", #selector(toggleHover))
         hover.state = hoverEnabled ? .on : .off
@@ -164,6 +181,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(engine)
         menu.addItem(.separator())
         menu.addItem(item("Quit HoverRead", #selector(quit), key: "q"))
+    }
+
+    // MARK: - Review
+
+    private func addReviewMenu(to menu: NSMenu) {
+        let settings = NSMenuItem(title: "Review settings", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        let auto = item("Make lessons from articles I listen to", #selector(toggleAutoReview))
+        auto.state = review.autoCapture ? .on : .off
+        sub.addItem(auto)
+        let remind = item("Remind me when reviews are due", #selector(toggleReminders))
+        remind.state = review.remindersOn ? .on : .off
+        sub.addItem(remind)
+        sub.addItem(.separator())
+        sub.addItem(NSMenuItem.sectionHeader(title: "Cards written by"))
+        for (writer, title) in [(ReviewCenter.CardWriter.onDevice, "This Mac (private)"),
+                                (.gemini, "Gemini (sends the page text to Google)")] {
+            let i = item(title, #selector(chooseCardWriter(_:)))
+            i.representedObject = writer.rawValue
+            i.state = review.cardWriter == writer ? .on : .off
+            sub.addItem(i)
+        }
+        sub.addItem(.separator())
+        sub.addItem(item("Play the reminder sound", #selector(playChime)))
+        sub.addItem(item("Show the reminder now", #selector(showReminder)))
+        settings.submenu = sub
+        menu.addItem(settings)
+    }
+
+    @objc private func openReview() { review.openWindow(start: false) }
+    @objc private func toggleAutoReview() { review.autoCapture.toggle() }
+    @objc private func toggleReminders() { review.remindersOn.toggle() }
+    @objc private func playChime() { review.playChime() }
+    @objc private func showReminder() { review.checkReminder(force: true) }
+    @objc private func chooseCardWriter(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let writer = ReviewCenter.CardWriter(rawValue: raw) else { return }
+        review.chooseCardWriter(writer)
     }
 
     // MARK: - Voices, delivery, speed

@@ -10,8 +10,9 @@ A local-first macOS menu bar app: highlight text anywhere, hover over it, and **
 ```sh
 scripts/build-app.sh          # downloads + verifies the ptts runtime, builds and signs build/HoverRead.app
 open build/HoverRead.app      # grant Accessibility when asked
-swift run HoverReadChecks     # filter / table / chunking / WAV checks
+swift run HoverReadChecks     # filter / table / chunking / WAV / review-card checks
 build/HoverRead.app/Contents/MacOS/HoverRead --self-test   # silent end-to-end speech check
+.build/debug/HoverRead --render-review /tmp/review          # review screens as PNGs (cards from /tmp/review/page.txt)
 ```
 Highlight text anywhere, or rest the pointer on a highlight, and a small bar offers **Speak**. **⌥⌘R** reads the selection on demand (falls back to ⌘C for apps like Zed). **⌃⌥A** takes just the page under the pointer in a PDF, or on a web page the section under the pointer. **⌘A** on a web page reads only the article, without menus, sidebars, ads or comments. **Esc** stops speech.
 
@@ -22,6 +23,7 @@ Highlight text anywhere, or rest the pointer on a highlight, and a small bar off
 - Article reading on web pages: uses the page's accessibility tree (landmarks, headings, DOM classes) to keep the article and skip navigation, sidebars, ads, comments, related posts and cookie banners. The bar says what was skipped.
 - Reading marker: a highlighter follows the sentence being read in the app or web page it came from (scrolling web pages along), and the bar shows the sentence with the current word marked.
 - Structure-aware reading: headings, paragraphs and lists get their own pauses; tables are announced with their columns and each row is read against its headers ("Ana: Age 31, City Lisbon"). Glued words, citation marks and ALL-CAPS lines are repaired, and code blocks are skipped. Menu bar → **Tables** and **Pauses** to adjust.
+- Review: every article you listen to (or passage you save with the cards button) becomes a lesson of flashcards: fill in the blank, multiple choice and one "in your own words". Lessons come back after 1, 3, 7, 16, 35 and 90 days, announced by a small reminder card and a soft two-note chime. Cards are made on the Mac; Gemini can write and grade them if you opt in. See [docs/PRD-review.md](docs/PRD-review.md).
 - Notes sidebar: a searchable brain-dump of passages you saved.
 - Ask Gemini: the only network feature, using your own API key stored in the Keychain.
 

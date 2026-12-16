@@ -330,5 +330,133 @@ check("align: accents and case", spans("CAFÉ crème brûlée", ["Café crème b
 
 check("aria label advertisement", WebBoilerplate.byName(G([], label: "Advertisement")), .ads)
 
+// MARK: - Review cards
+
+let flexbox = """
+# Basic concepts of flexbox
+
+The Flexible Box Layout Module, usually referred to as flexbox, is a one-dimensional layout model for distributing space between items. Flexbox gives you control over alignment, direction and order of items in a container.
+
+## The two axes of flexbox
+
+When working with flexbox you need to think in terms of two axes: the main axis and the cross axis. The main axis is defined by the flex-direction property, and the cross axis runs perpendicular to it. Everything we do with flexbox refers back to these axes.
+
+The flex-direction property has four possible values: row, row-reverse, column and column-reverse. If you choose row, the main axis runs along the row in the inline direction.
+
+## The flex container
+
+An area of a document that is laid out using flexbox is called a flex container. To create a flex container, we set the value of the area's display property to flex. The direct children of that container become flex items.
+
+- Items display in a row, because the default flex-direction is row.
+- The flex-wrap property is set to nowrap by default.
+
+## Alignment
+
+The justify-content property aligns items on the main axis. The align-items property aligns items on the cross axis, and its initial value is stretch. Browsers have supported flexbox without prefixes since 2017, when Safari 11 shipped it.
+
+```
+.box { display: flex; }
+```
+
+| Property | Axis |
+|---|---|
+| justify-content | main |
+"""
+
+let cards = QuestionGenerator.make(title: "Basic concepts of flexbox - CSS: Cascading Style Sheets | MDN", text: flexbox)
+if ProcessInfo.processInfo.environment["SHOW_CARDS"] != nil {
+    for c in cards { print("[\(c.kind)] \(c.prompt)\n   → \(c.answer) \(c.options)\n") }
+}
+check("review: 3 blanks, 3 choices, 1 own words", cards.map(\.kind).filter { $0 == .cloze }.count * 100
+      + cards.map(\.kind).filter { $0 == .choice }.count * 10 + cards.map(\.kind).filter { $0 == .explain }.count, 331)
+check("review: every card valid", cards.allSatisfy(\.isValid), true)
+check("review: blanks hide their answer", cards.filter { $0.kind == .cloze }.allSatisfy {
+    $0.explanation == $0.prompt.replacingOccurrences(of: ReviewQuestion.blank, with: $0.answer) }, true)
+check("review: choice answer is among options", cards.filter { $0.kind == .choice }.allSatisfy { $0.options[$0.answerIndex] == $0.answer }, true)
+check("review: no cards from code or tables", cards.contains { $0.prompt.contains("display: flex;") || $0.prompt.contains("| main") }, false)
+check("review: own-words card names the page", cards.last?.prompt.contains("“Basic concepts of flexbox”"), true)
+check("review: same page, same cards", QuestionGenerator.make(title: "Basic concepts of flexbox", text: flexbox).map(\.prompt),
+      cards.map(\.prompt))
+check("review: too short for cards", QuestionGenerator.make(title: "x", text: "Hello there."), [])
+check("clean title", QuestionGenerator.cleanTitle("Basic concepts of flexbox - CSS: Cascading Style Sheets | MDN"), "Basic concepts of flexbox")
+check("clean title keeps short heads", QuestionGenerator.cleanTitle("Swift - The Basics"), "Swift - The Basics")
+check("number variants keep units", QuestionGenerator.numberVariants("40 ms", avoiding: []), ["80 ms", "20 ms", "60 ms", "50 ms"])
+check("year variants", QuestionGenerator.numberVariants("2017", avoiding: ["2019"]), ["2014", "2022", "2010"])
+
+check("answer: exact", AnswerCheck.matches("flex-direction", answer: "flex-direction"), true)
+check("answer: case, spaces, punctuation", AnswerCheck.matches(" Flex Direction ", answer: "flex-direction"), true)
+check("answer: one typo", AnswerCheck.matches("flex-diretion", answer: "flex-direction"), true)
+check("answer: plural", AnswerCheck.matches("boxes", answer: "box"), true)
+check("answer: plural -s", AnswerCheck.matches("flex items", answer: "flex item"), true)
+check("answer: leading article", AnswerCheck.matches("the main axis", answer: "main axis"), true)
+check("answer: wrong word", AnswerCheck.matches("cross axis", answer: "main axis"), false)
+check("answer: short words exact", AnswerCheck.matches("rows", answer: "row"), true)
+check("answer: short typo rejected", AnswerCheck.matches("raw", answer: "row"), false)
+check("answer: numbers exact", AnswerCheck.matches("2016", answer: "2017"), false)
+check("answer: accepted alternative", AnswerCheck.matches("Flexible Box", answer: "flexbox", accepted: ["flexible box"]), true)
+check("answer: empty", AnswerCheck.matches("  ", answer: "x"), false)
+check("answer: accents", AnswerCheck.matches("cafe", answer: "Café"), true)
+
+let points = ["Flexbox lays out items in one dimension.", "The main axis follows flex-direction.", "Justify-content aligns on the main axis."]
+let good = AnswerCheck.coverage(of: "Flexbox arranges items in a single dimension, along a main axis set by flex-direction, and justify-content aligns them along it.", keyPoints: points)
+check("own words: good answer covers all", good.score, 1)
+let poor = AnswerCheck.coverage(of: "It is about colours and fonts.", keyPoints: points)
+check("own words: poor answer misses", poor.score < 0.2 && poor.missed.count == 3, true)
+
+var schedule = ReviewSchedule(createdAt: Date(timeIntervalSince1970: 0))
+check("schedule: first review tomorrow", schedule.due.timeIntervalSince1970, 86_400)
+let day = { (d: Double) in Date(timeIntervalSince1970: d * 86_400) }
+schedule.record(score: 0.9, at: day(1)); check("schedule: good → 3 days", schedule.due, day(4))
+schedule.record(score: 1, at: day(4)); check("schedule: good → 7 days", schedule.due, day(11))
+schedule.record(score: 0.6, at: day(11)); check("schedule: partial → same wait", schedule.due, day(18))
+schedule.record(score: 0.2, at: day(18)); check("schedule: poor → tomorrow", "\(schedule.step) \(schedule.due)", "0 \(day(19))")
+for _ in 0..<10 { schedule.record(score: 1, at: day(20)) }
+check("schedule: tops out at 90 days", "\(schedule.isMastered) \(schedule.due)", "true \(day(110))")
+
+check("lesson key: URL without fragment, plus section",
+      Lesson.key(url: "https://developer.mozilla.org/en-US/docs/flexbox#axes", section: "Alignment", appName: "Safari", title: "t", text: ""),
+      "https://developer.mozilla.org/en-US/docs/flexbox#§Alignment")
+check("lesson key: passages by app, title and text",
+      Lesson.key(url: nil, section: nil, appName: "Notes", title: "a", text: "Same text") == Lesson.key(url: nil, section: nil, appName: "Notes", title: "a", text: "same  text!"), true)
+check("lesson host", Lesson(key: "k", title: "t", url: "https://www.example.com/a", appName: "x", text: "", createdAt: .now).host, "example.com")
+
+func geminiResponse(_ inner: String) -> Data {
+    let escaped = String(data: try! JSONSerialization.data(withJSONObject: [inner], options: .fragmentsAllowed), encoding: .utf8)!.dropFirst().dropLast()
+    return Data(#"{"candidates":[{"content":{"parts":[{"text":\#(escaped)}]}}]}"#.utf8)
+}
+let goodJSON = """
+{"cloze":[{"sentence":"The ______ property sets the main axis.","answer":"flex-direction","accepted":["flex direction"]},
+          {"sentence":"No blank here.","answer":"x"},
+          {"sentence":"The main axis ____ is the main axis.","answer":"main axis"}],
+ "choice":[{"question":"Which aligns on the cross axis?","options":["align-items","justify-content","gap","order"],"answer_index":0,"explanation":"align-items works across."},
+           {"question":"Bad index","options":["a","b","c"],"answer_index":5},
+           {"question":"Duplicates","options":["a","a","b","c"],"answer_index":0}],
+ "explain":{"question":"Explain flexbox axes.","key_points":["Main axis follows flex-direction","Cross axis is perpendicular"],"model_answer":"Flexbox has two axes."}}
+"""
+let parsed = GeminiReview.parseQuestions(geminiResponse(goodJSON)) ?? []
+check("gemini: keeps valid cards, drops broken ones", parsed.map(\.kind), [.cloze, .choice, .explain])
+check("gemini: blanks normalized", parsed.first?.prompt, "The ____ property sets the main axis.")
+check("gemini: fenced JSON accepted", GeminiReview.parseQuestions(geminiResponse("```json\n" + goodJSON + "\n```"))?.count, 3)
+check("gemini: missing a kind → on-device instead", GeminiReview.parseQuestions(geminiResponse(#"{"cloze":[],"choice":[],"explain":{"question":"q","key_points":["a"],"model_answer":"m"}}"#)) == nil, true)
+check("gemini: garbage", GeminiReview.parseQuestions(Data("nope".utf8)) == nil, true)
+check("gemini: grade", GeminiReview.parseGrade(geminiResponse(#"{"score":1.4,"feedback":"Nice.","missed":[]}"#)), GeminiReview.Grade(score: 1, feedback: "Nice.", missed: []))
+let request = String(data: GeminiReview.gradeRequest(parsed.last!, answer: "my words"), encoding: .utf8) ?? ""
+check("gemini: grading sends the answer, not the page", request.contains("my words") && !request.contains("Title:"), true)
+
+// A ~3,000-word article: cards should come quickly enough to make on the main thread.
+let longArticle = (1...14).map { flexbox.replacingOccurrences(of: "flexbox", with: "flexbox\($0)") }.joined(separator: "\n\n")
+let started = Date()
+let longCards = QuestionGenerator.make(title: "Long", text: longArticle)
+let elapsed = Date().timeIntervalSince(started)
+if ProcessInfo.processInfo.environment["SHOW_CARDS"] != nil { print("long article: \(longArticle.split(separator: " ").count) words, \(longCards.count) cards in \(elapsed)s") }
+check("review: long article under a second", elapsed < 1.0, true)
+
+let chime = Chime.samples()
+check("chime: soft peak, no clipping", chime.map(abs).max().map { $0 <= 0.33 && $0 > 0.25 }, true)
+check("chime: starts silent (no click)", chime.prefix(20).map(abs).max().map { $0 < 0.02 }, true)
+check("chime: ends silent", chime.suffix(50).map(abs).max().map { $0 < 0.001 }, true)
+check("chime: about two seconds", chime.count, 83_790)
+check("chime: valid WAV", WAV.decode(Chime.wav())?.samples.count, 83_790)
+
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)
