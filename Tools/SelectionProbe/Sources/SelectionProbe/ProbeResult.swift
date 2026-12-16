@@ -1,0 +1,33 @@
+import CoreGraphics
+
+enum Trigger: String {
+    case hover = "hover"
+    case mouseUp = "mouse-up"
+    case hotkey = "hotkey"
+}
+
+enum Method: String {
+    case axText = "AX selected text"
+    case axTextMarker = "AX text marker (web)"
+    case axFocused = "AX focused element"
+    case clipboard = "Clipboard ⌘C"
+    case none = "Nothing found"
+}
+
+struct ProbeResult {
+    var trigger: Trigger = .hover
+    var method: Method = .none
+    var text: String?
+    /// Selection rectangle in screen coordinates with a top-left origin (AX convention).
+    var bounds: CGRect?
+    var pointerInside: Bool?
+    var appName = "?"
+    var bundleID = "?"
+    var pid: pid_t = 0
+    var role = "?"
+    var secure = false
+    var elapsedMs: Double = 0
+    var note: String?
+
+    var found: Bool { !(text ?? "").isEmpty }
+}
