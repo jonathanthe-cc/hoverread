@@ -91,6 +91,8 @@ The target TTS model is [gradium/phonon-40m-multilingual](https://huggingface.co
 | F2.2 | The panel hides when the pointer leaves the selection plus a margin, on Esc, or after 4 s of no interaction. |
 | F2.3 | The menu bar icon (`MenuBarExtra`) offers the same three actions on the last detected selection, plus: Stop speaking, Open Notes, Pause hover detection, Settings, Quit. |
 | F2.4 | While speaking, the menu bar icon shows a playing state; clicking it stops playback. |
+| F2.5 | While listening, the bar has previous/next section (also **⌃⌥[** / **⌃⌥]**) and slower/faster. Sections are headings, or paragraphs when the text has none. Back restarts the current section, or goes to the one before if it has only just started or back was pressed in the last 5 s. A speed change re-synthesizes from the chunk being played. |
+| F2.6 | **Clipboard mode:** without the Accessibility permission, ⌥⌘R and menu → *Read clipboard* read the clipboard's text, so the app is useful before permission is granted. |
 
 ### 5.3 Text-to-speech (F3)
 
@@ -110,6 +112,7 @@ The target TTS model is [gradium/phonon-40m-multilingual](https://huggingface.co
 | F3.6e | **Text repair** before filtering: remove citation marks like `[12]` and `[3–5]`; add the missing space in "end.Next", "a,b" and camelCase run-ons from PDFs or the AX tree, and between long words and digits ("page12"); rejoin words hyphenated across lines; turn ALL-CAPS lines into sentence case so they aren't read letter by letter; drop superscript footnote digits. Brackets and dashes become short pauses. Code blocks are announced ("Code block skipped.") and not read. |
 | F3.6f | **Audio shaping:** trim the model's leading and trailing silence on each chunk (keeping 30 ms and 60 ms), add an 8 ms fade in and out against clicks, then insert the planned pause as real silence. Pauses don't depend on the model. |
 | F3.6g | **Reading marker.** While reading, a highlighter mark (soft yellow with an orange underline, one box per line) sits over the sentence being spoken in the app it came from. It moves sentence by sentence and follows the text if the page is scrolled. On web pages it also scrolls the page so the sentence stays in view (menu: "Scroll web pages to follow along"). The whole marker can be turned off ("Highlight what's being read"). How it works: (1) the audio player records where each chunk sits on the player node's sample clock, so the chunk playing and the position inside it are exact; sentences inside a chunk, and the word being said, are estimated by character share. (2) `TextAligner` (pure, unit-tested) matches each spoken sentence back to the captured text by words: case- and accent-folded, camelCase and letter–digit runs split, start found by a bigram, end by the nearest matching word, moving forward only. Announcements not in the source ("Table, 2 rows") keep the last place. Offsets are UTF-16, as the Accessibility API counts. (3) A `TextLocator` saved with each capture turns a range into screen rectangles. Native text views: `AXBoundsForRange` from the selection's start. Web pages: the static text nodes (the article's kept nodes, the visible text, or, for a selection, the nodes under it, collected when reading starts) with `AXBoundsForRange` on each node. That works in WebKit and Chromium, which also report true positions for off-screen text; a node that only returns a caret falls back to its frame. Multi-line ranges are split into lines using the first and last character. (4) A click-through, non-activating overlay window draws the marks; it shows only while the source app is in front. Not available for ⌘C captures, PDF pages read through PDFKit, or the system-voice fallback. The action bar shows the sentence being read with the current word in the accent colour, plus a progress bar. |
+| F3.6h | **Save as audio:** menu → *Save last reading as audio…* synthesizes the whole reading plan (same voice, delivery, pace and pauses) into a mono AAC .m4a at 64 kbps, with progress in the menu bar; it can be stopped. About 10× faster than real time on an M2. |
 | F3.7 | Model manager: show model status, download with progress (asks for the user's Hugging Face sign-in because the model is gated), verify file hashes, delete. |
 | F3.8 | If the model is missing or fails, fall back to `AVSpeechSynthesizer` and say so in the menu. |
 
@@ -165,6 +168,9 @@ The filter turns raw selected text into clean, speakable text. It runs before TT
 
 ### 5.6b Review (F8)
 Spaced review of what you read: lessons per page or concept, flashcards (fill in the blank, multiple choice, own words), reminders with a soft chime. Full requirements: [docs/PRD-review.md](docs/PRD-review.md).
+
+### 5.6c Local API and links (F9)
+Off by default. Menu → *Local API → Allow local apps to control HoverRead* opens an HTTP listener on 127.0.0.1:47823. Every request needs `Authorization: Bearer <token>` (a random 192-bit token; menu → Copy token / Make a new token). Requests with an `Origin` header (from web pages) or a Host other than the loopback address are refused, so a site can't drive HoverRead through the browser. Endpoints: `GET /v1/status`, `POST /v1/speak {"text"}`, `POST /v1/stop`, `POST /v1/read-article`, `GET /v1/lessons`, `POST /v1/lessons {"url"} | {"text","title","url"}`. The `hoverread://` scheme (`speak?text=`, `stop`, `review`, `lesson?url=`, `read-clipboard`) works from Shortcuts' Open URL action.
 
 ### 5.7 Settings (F7)
 General (launch at login, hover dwell time, hotkey, app blocklist), Speech (voice, speed, filter mode, model manager), Gemini (API key, model, quick prompts), Notes (storage location, export).
@@ -228,7 +234,7 @@ Data flow: pointer dwell → AX read → selection → action bar → (SmartFilt
 | Hover popups feel intrusive | Dwell time setting, pause toggle, per-app blocklist, hotkey-only mode |
 
 ## 11. Later
-OCR for text in images (Vision framework), per-app voice profiles, note linking and daily digest, local LLM option instead of Gemini, Shortcuts/AppleScript actions.
+OCR for text in images (Vision framework), per-app voice profiles, native App Intents for Shortcuts (the local API and URL scheme cover it for now).
 
 ## 12. Open questions
 1. Should notes save the raw text, the filtered text, or both by default? (Draft: both, show raw.)

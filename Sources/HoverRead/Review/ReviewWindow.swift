@@ -223,11 +223,16 @@ private struct HomeView: View {
                     CaughtUpCard(next: center.nextDue)
                 }
 
+                let highlights = center.highlights
+                if !highlights.isEmpty {
+                    HighlightsStrip(passages: highlights, lessons: center.lessons)
+                }
+
                 if center.lessons.isEmpty {
                     EmptyCard()
                 } else {
                     Text("Lessons").font(.system(size: 15, weight: .semibold, design: .rounded)).padding(.top, 4)
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], spacing: 14) {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 14, alignment: .top), GridItem(.flexible(), spacing: 14, alignment: .top)], spacing: 14) {
                         ForEach(center.lessons) { lesson in
                             LessonTile(lesson: lesson, writing: center.writing.contains(lesson.id))
                                 .onTapGesture { if !lesson.questions.isEmpty { onStart([lesson]) } }
@@ -253,6 +258,44 @@ private struct HomeView: View {
         let n = center.lessons.count
         let lessons = n == 1 ? "1 lesson" : "\(n) lessons"
         return due == 0 ? lessons : "\(due) due now · \(lessons)"
+    }
+}
+
+/// A few passages from what you read, different each day: quick re-reading between reviews.
+private struct HighlightsStrip: View {
+    let passages: [DailyHighlights.Passage]
+    let lessons: [Lesson]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("From your reading today").font(.system(size: 15, weight: .semibold, design: .rounded))
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(Array(passages.enumerated()), id: \.offset) { _, p in
+                        let lesson = lessons.first { $0.id == p.lessonID }
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("“\(p.text)”")
+                                .font(.system(size: 13.5, design: .serif)).lineSpacing(3)
+                                .lineLimit(6)
+                                .frame(maxWidth: .infinity, alignment: .topLeading)
+                            Spacer(minLength: 0)
+                            HStack {
+                                Text(p.title).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                                Spacer()
+                                if let link = lesson?.link(to: p.text) ?? lesson?.url.flatMap(URL.init(string:)) {
+                                    Button { NSWorkspace.shared.open(link) } label: { Image(systemName: "arrow.up.right.square") }
+                                        .buttonStyle(.plain).foregroundStyle(.secondary).help("Open the page here")
+                                }
+                            }
+                        }
+                        .padding(14)
+                        .frame(width: 230, height: 150, alignment: .topLeading)
+                        .cardBackground(radius: 18)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        }
     }
 }
 
@@ -312,7 +355,7 @@ private struct EmptyCard: View {
         VStack(spacing: 14) {
             DeckIcon(size: 72).opacity(0.9)
             Text("No lessons yet").font(.system(size: 19, weight: .semibold, design: .rounded))
-            Text("Listen to an article with HoverRead and it becomes a lesson. Or press the cards button in the bar to save any passage. Its review comes the next day, then after 3, 7, 16 days and longer as it sticks.")
+            Text("Listen to an article with HoverRead and it becomes a lesson. Or press the cards button in the bar to save any passage. Its first review comes the next day; after that, the better you remember it, the longer it waits.")
                 .font(.system(size: 13)).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 .frame(maxWidth: 380)
         }
@@ -329,12 +372,15 @@ private struct GeminiChoiceCard: View {
             Image(systemName: "sparkles").font(.system(size: 20, weight: .semibold)).foregroundStyle(ReviewStyle.accentGradient)
                 .frame(width: 38, height: 38).background(Circle().fill(Color.accentColor.opacity(0.12)))
             VStack(alignment: .leading, spacing: 8) {
-                Text("Sharper questions with Gemini?").font(.system(size: 15, weight: .semibold, design: .rounded))
-                Text("Cards are made on this Mac now. Gemini writes better ones and grades your own-words answers, but the page text is sent to Google to do it.")
+                Text("Sharper questions with an AI?").font(.system(size: 15, weight: .semibold, design: .rounded))
+                Text("Cards are picked from the page's own sentences now. Gemini writes the best ones and grades your own-words answers, but the page text is sent to Google. Apple Intelligence stays on this Mac but is slower and sometimes gets an answer wrong.")
                     .font(.system(size: 12.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
                     PillButton(title: "Use Gemini", prominent: true) { center.chooseCardWriter(.gemini) }
-                    PillButton(title: "Keep on this Mac", prominent: false) { center.chooseCardWriter(.onDevice) }
+                    if AppleCardWriter.isAvailable {
+                        PillButton(title: "Apple Intelligence", prominent: false) { center.chooseCardWriter(.apple) }
+                    }
+                    PillButton(title: "Keep as is", prominent: false) { center.chooseCardWriter(.onDevice) }
                 }
                 .padding(.top, 2)
             }
@@ -371,15 +417,25 @@ private struct LessonTile: View {
                 DueChip(lesson: lesson)
                 Spacer()
                 if writing {
-                    ProgressView().controlSize(.small).help("Gemini is writing the cards")
-                } else if lesson.questionSource == .gemini {
-                    Image(systemName: "sparkles").font(.system(size: 11)).foregroundStyle(.secondary).help("Cards by Gemini")
+                    ProgressView().controlSize(.small).help("Writing better cards")
+                } else if lesson.questionSource != .onDevice {
+                    Image(systemName: lesson.questionSource == .apple ? "apple.intelligence" : "sparkles")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .help(lesson.questionSource == .apple ? "Cards by Apple Intelligence" : "Cards by Gemini")
                 }
             }
             Text(lesson.displayTitle)
                 .font(.system(size: 14, weight: .semibold, design: .rounded))
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, minHeight: 38, alignment: .topLeading)
+            if let summary = lesson.summary {
+                Text(summary)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
+                    .help(summary)
+            }
             HStack(spacing: 6) {
                 Text(lesson.host ?? lesson.appName).lineLimit(1)
                 Text("·")
@@ -387,7 +443,7 @@ private struct LessonTile: View {
             }
             .font(.system(size: 11.5))
             .foregroundStyle(.secondary)
-            StepDots(step: lesson.history.isEmpty ? 0 : lesson.schedule.step + 1, total: ReviewSchedule.intervals.count)
+            StepDots(step: lesson.schedule.strength, total: ReviewSchedule.strengthSteps.count)
         }
         .padding(16)
         .cardBackground(radius: 20, lifted: hovering)
@@ -419,7 +475,7 @@ private struct StepDots: View {
                     .frame(height: 4)
             }
         }
-        .help("Reviewed \(step) of \(total) times in a row")
+        .help(step == 0 ? "Not yet remembered" : "Remembered for about \(Int(ReviewSchedule.strengthSteps[step - 1])) days or more")
     }
 }
 
@@ -645,7 +701,9 @@ private struct CardView: View {
             .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.primary.opacity(0.05)))
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(ReviewStyle.tint(.explain).opacity(focused ? 0.6 : 0.15), lineWidth: 1.5))
             HStack {
-                Text(center.cardWriter == .gemini ? "Gemini reads your answer (not the page)" : "Checked on this Mac against the key points")
+                Text(center.cardWriter == .gemini ? "Gemini reads your answer (not the page)"
+                     : center.cardWriter == .apple ? "Apple Intelligence reads your answer, on this Mac"
+                     : "Checked on this Mac against the key points")
                     .font(.system(size: 11)).foregroundStyle(.tertiary)
                 Spacer()
                 if grading {
@@ -693,6 +751,15 @@ private struct CardView: View {
                     .padding(16)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(ReviewStyle.tint(question.kind).opacity(0.08)))
+            }
+            if let quote = question.quote, let link = session.lesson.link(to: quote) {
+                Button { NSWorkspace.shared.open(link) } label: {
+                    Label("Open the page at this sentence", systemImage: "arrow.up.right.square")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(ReviewStyle.tint(question.kind))
+                .help(quote)
             }
         }
     }
@@ -988,6 +1055,8 @@ enum ReviewSnapshots {
         var lesson = Lesson(key: "a", title: "Basic concepts of flexbox", url: "https://developer.mozilla.org/en-US/docs/Web/CSS/flexbox",
                             appName: "Safari", text: text, createdAt: Date().addingTimeInterval(-2 * 86_400),
                             questions: QuestionGenerator.make(title: "Basic concepts of flexbox", text: text))
+        lesson.summary = QuestionGenerator.digest(title: lesson.title, text: text).summary
+        lesson.savedByHand = true
         center.insertForTesting(lesson)
         var other = Lesson(key: "b", title: "How HTTP caching works", url: "https://web.dev/articles/http-cache", appName: "Helium",
                            text: text, createdAt: Date(), questions: lesson.questions)
@@ -1003,7 +1072,8 @@ enum ReviewSnapshots {
 
         for dark in [false, true] {
             let suffix = dark ? "-dark" : ""
-            snap(ReviewRoot(center: center, state: ReviewState(center: center)), size: size, dark: dark, to: dir.appendingPathComponent("home\(suffix).png"))
+            snap(ReviewRoot(center: center, state: ReviewState(center: center)), size: CGSize(width: 640, height: 1100), dark: dark,
+                 to: dir.appendingPathComponent("home\(suffix).png"))
             for (i, q) in lesson.questions.enumerated() {
                 let name = "\(i)-\(q.kind.rawValue)"
                 let preset: CardView.Preset

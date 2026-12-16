@@ -6,8 +6,9 @@ import HoverReadCore
 /// Gemini if you allow it), schedules them, and reminds you when some are due.
 @MainActor
 final class ReviewCenter: ObservableObject {
-    /// Whether Gemini writes the cards. `ask` until you choose in the review window.
-    enum CardWriter: String { case ask, gemini, onDevice }
+    /// Who writes the cards: Apple's on-device model (private, when Apple Intelligence is on), Gemini
+    /// (sends the page to Google), or HoverRead's own sentence picker. `ask` until you choose.
+    enum CardWriter: String { case ask, apple, gemini, onDevice }
 
     enum AddResult {
         case added(Lesson)
@@ -19,6 +20,8 @@ final class ReviewCenter: ObservableObject {
     /// Lessons whose cards Gemini is writing right now.
     @Published private(set) var writing: Set<UUID> = []
     @Published var notice: String?
+    /// Called after lessons change (Obsidian sync listens).
+    var onChange: (() -> Void)?
     @Published var cardWriter: CardWriter {
         didSet { defaults.set(cardWriter.rawValue, forKey: "reviewCardWriter") }
     }
@@ -87,8 +90,9 @@ final class ReviewCenter: ObservableObject {
             makeCards(for: existing.id)
             return .alreadySaved(existing)
         }
-        let lesson = Lesson(key: key, title: title, section: sel.section, url: sel.url, appName: sel.appName,
+        var lesson = Lesson(key: key, title: title, section: sel.section, url: sel.url, appName: sel.appName,
                             text: String(sel.text.prefix(60_000)), createdAt: Date())
+        if !automatic { lesson.savedByHand = true }
         lessons.insert(lesson, at: 0)
         makeCards(for: lesson.id)
         save()
@@ -124,6 +128,9 @@ final class ReviewCenter: ObservableObject {
         return words + "…"
     }
 
+    /// Today's passages from what you read (the Home strip and the menu).
+    var highlights: [DailyHighlights.Passage] { DailyHighlights.pick(from: lessons, on: Date()) }
+
     func remove(_ id: UUID) {
         lessons.removeAll { $0.id == id }
         save()
@@ -133,45 +140,78 @@ final class ReviewCenter: ObservableObject {
 
     // MARK: - Cards
 
+    /// Cards from HoverRead's own picker straight away (with a summary), then better ones from the
+    /// model you chose, if any.
     private func makeCards(for id: UUID) {
         guard let lesson = lessons.first(where: { $0.id == id }) else { return }
         let local = QuestionGenerator.make(title: lesson.title, text: lesson.text, focus: lesson.section)
+        let digest = QuestionGenerator.digest(title: lesson.title, text: lesson.text)
         update(id) {
             $0.questions = local
             $0.questionSource = .onDevice
+            if $0.summary == nil, !digest.summary.isEmpty { $0.summary = digest.summary }
         }
-        if cardWriter == .gemini { writeWithGemini(id) }
+        writeWithModel(id)
     }
 
-    /// Your choice from the review window. Choosing Gemini rewrites the cards of lessons not reviewed yet.
+    /// Your choice from the review window or menu. Choosing a model rewrites the cards of lessons not reviewed yet.
     func chooseCardWriter(_ writer: CardWriter) {
         cardWriter = writer
-        guard writer == .gemini else { return }
-        for lesson in lessons where lesson.history.isEmpty && lesson.questionSource == .onDevice { writeWithGemini(lesson.id) }
+        guard writer == .gemini || writer == .apple else { return }
+        for lesson in lessons where lesson.history.isEmpty && lesson.questionSource == .onDevice { writeWithModel(lesson.id) }
     }
 
-    private func writeWithGemini(_ id: UUID) {
-        guard let lesson = lessons.first(where: { $0.id == id }), !writing.contains(id) else { return }
+    var writerName: String {
+        switch cardWriter {
+        case .apple: return "Apple Intelligence"
+        case .gemini: return "Gemini"
+        default: return "this Mac"
+        }
+    }
+
+    private func writeWithModel(_ id: UUID) {
+        let writer = cardWriter
+        guard writer == .gemini || writer == .apple,
+              let lesson = lessons.first(where: { $0.id == id }), !writing.contains(id) else { return }
         writing.insert(id)
-        let body = GeminiReview.questionsRequest(title: lesson.title, text: lesson.text, focus: lesson.section)
+        let (title, text, focus) = (lesson.title, lesson.text, lesson.section)
         Task.detached {
-            let result: Result<[ReviewQuestion]?, Error>
-            do { result = .success(GeminiReview.parseQuestions(try await GeminiClient.generate(body))) } catch { result = .failure(error) }
+            let result: Result<GeminiReview.Deck?, Error>
+            do {
+                if writer == .apple {
+                    result = .success(try await AppleCardWriter.deck(title: title, text: text, focus: focus))
+                } else {
+                    let body = GeminiReview.questionsRequest(title: title, text: text, focus: focus)
+                    result = .success(GeminiReview.parseDeck(try await GeminiClient.generate(body)))
+                }
+            } catch { result = .failure(error) }
             await MainActor.run {
                 self.writing.remove(id)
+                let name = writer == .apple ? "Apple Intelligence" : "Gemini"
                 switch result {
-                case .success(let questions?):
+                case .success(let deck?):
                     self.update(id) {
-                        $0.questions = questions
-                        $0.questionSource = .gemini
+                        $0.questions = GeminiReview.verifyQuotes(deck.questions, in: $0.text)
+                        $0.questionSource = writer == .apple ? .apple : .gemini
+                        if let summary = deck.summary { $0.summary = summary }
                     }
                 case .success(nil):
-                    self.notice = "Gemini's cards for “\(lesson.title)” didn't come out right, so it keeps the on-device ones."
+                    self.notice = "\(name)'s cards for “\(title)” didn't come out right, so it keeps the on-device ones."
                 case .failure(let error):
-                    self.notice = "Using on-device cards: \(error.localizedDescription)"
+                    self.notice = "Using on-device cards (\(name): \(error.localizedDescription))"
                 }
             }
         }
+    }
+
+    // MARK: - Adding from elsewhere (links, the local API)
+
+    /// Saves an article that wasn't read on screen: a link you pasted, or text sent to the local API.
+    @discardableResult
+    func addArticle(text: String, title: String?, url: String?, appName: String = "HoverRead") -> AddResult {
+        let sel = CapturedSelection(text: text, bounds: nil, appName: appName, bundleID: nil, pid: 0, windowTitle: title,
+                                    source: .accessibility, label: "Article", url: url, pageTitle: title)
+        return add(sel, automatic: false)
     }
 
     struct Grade {
@@ -189,6 +229,8 @@ final class ReviewCenter: ObservableObject {
             if let data = try? await GeminiClient.generate(body), let g = GeminiReview.parseGrade(data) {
                 return Grade(score: g.score, feedback: g.feedback, missed: g.missed, byGemini: true)
             }
+        } else if cardWriter == .apple, let g = try? await AppleCardWriter.grade(q, answer: answer) {
+            return Grade(score: g.score, feedback: g.feedback, missed: g.missed, byGemini: true)
         }
         let local = AnswerCheck.coverage(of: answer, keyPoints: q.keyPoints)
         let feedback = local.score >= 0.8 ? "You touched on every key point."
@@ -262,6 +304,13 @@ final class ReviewCenter: ObservableObject {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         lessons = (try? decoder.decode([Lesson].self, from: data)) ?? []
+        // Lessons from before summaries existed get one made on this Mac.
+        var filled = false
+        for i in lessons.indices where lessons[i].summary == nil {
+            let s = QuestionGenerator.digest(title: lessons[i].title, text: lessons[i].text).summary
+            if !s.isEmpty { lessons[i].summary = s; filled = true }
+        }
+        if filled { save() }
     }
 
     private func save() {
@@ -270,5 +319,6 @@ final class ReviewCenter: ObservableObject {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(lessons) else { return }
         try? data.write(to: file, options: [.atomic])
+        onChange?()
     }
 }

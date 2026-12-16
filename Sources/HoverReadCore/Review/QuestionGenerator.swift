@@ -58,6 +58,25 @@ public enum QuestionGenerator {
         return questions
     }
 
+    /// A short summary (the page's most informative sentences that stand on their own, in reading
+    /// order) and its key terms, for lesson tiles, Obsidian notes and the knowledge graph.
+    public static func digest(title rawTitle: String, text: String, sentences count: Int = 3, terms termCount: Int = 8)
+        -> (summary: String, keyTerms: [String]) {
+        let doc = parse(text)
+        guard !doc.sentences.isEmpty else { return ("", []) }
+        let terms = findTerms(doc, title: cleanTitle(rawTitle))
+        let ranked = doc.sentences.indices.map { i in
+            (index: i, score: bonus(doc.sentences[i]) + (doc.sentences[i].spans.compactMap { terms[$0.key]?.score }.max() ?? 0))
+        }.sorted { $0.score != $1.score ? $0.score > $1.score : $0.index < $1.index }
+        let ns = { (s: String) in NSRange(s.startIndex..., in: s) }
+        let picked = ranked.map(\.index)
+            .filter { dependentStart.firstMatch(in: doc.sentences[$0].text, range: ns(doc.sentences[$0].text)) == nil && doc.sentences[$0].words <= 40 }
+            .prefix(count).sorted()
+        let top = terms.values.sorted { $0.score != $1.score ? $0.score > $1.score : $0.key < $1.key }
+            .filter { $0.kind != .number }.prefix(termCount).map(\.surface)
+        return (picked.map { doc.sentences[$0].text }.joined(separator: " "), Array(top))
+    }
+
     /// "Basic concepts of flexbox - CSS: Cascading Style Sheets | MDN" → "Basic concepts of flexbox".
     public static func cleanTitle(_ title: String) -> String {
         var t = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -272,7 +291,7 @@ public enum QuestionGenerator {
     static func clozeCard(_ s: Sentence, span: Span) -> ReviewQuestion? {
         var prompt = s.text
         prompt.replaceSubrange(span.range, with: ReviewQuestion.blank)
-        return ReviewQuestion(kind: .cloze, prompt: prompt, answer: span.term.surface, explanation: s.text)
+        return ReviewQuestion(kind: .cloze, prompt: prompt, answer: span.term.surface, explanation: s.text, quote: s.text)
     }
 
     static func choiceCard(_ s: Sentence, span: Span, terms: [String: Term], rng: inout Stable.Random) -> ReviewQuestion? {
@@ -296,7 +315,7 @@ public enum QuestionGenerator {
         guard let index = options.firstIndex(of: span.term.surface) else { return nil }
 
         return ReviewQuestion(kind: .choice, prompt: choicePrompt(s.text, span: span), answer: span.term.surface,
-                              options: options, answerIndex: index, explanation: s.text)
+                              options: options, answerIndex: index, explanation: s.text, quote: s.text)
     }
 
     /// "Flexbox is a one-dimensional layout method." → "Which of these is a one-dimensional layout method?"

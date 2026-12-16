@@ -14,6 +14,10 @@ final class SelectionMonitor {
     var onSelection: ((CapturedSelection, Trigger) -> Void)?
     var onPointerDown: (() -> Void)?
     var onEscape: (() -> Void)?
+    /// ⌥⌘R without the Accessibility permission: read the clipboard instead.
+    var onClipboard: (() -> Void)?
+    /// ⌃⌥[ and ⌃⌥]: previous and next section while listening.
+    var onSkip: ((Int) -> Void)?
 
     var hoverEnabled = true
     var selectAllEnabled = true
@@ -38,6 +42,8 @@ final class SelectionMonitor {
             HotKey(keyCode: kVK_ANSI_A, modifiers: controlKey | optionKey) { [weak self] in self?.readPage() },
             // ⌃⌥W: the whole article of the front web page, without selecting (and highlighting) the page.
             HotKey(keyCode: kVK_ANSI_W, modifiers: controlKey | optionKey) { [weak self] in self?.readArticle() },
+            HotKey(keyCode: kVK_ANSI_LeftBracket, modifiers: controlKey | optionKey) { [weak self] in self?.onSkip?(-1) },
+            HotKey(keyCode: kVK_ANSI_RightBracket, modifiers: controlKey | optionKey) { [weak self] in self?.onSkip?(1) },
         ]
 
         add(.mouseMoved) { [weak self] _ in self?.scheduleHover() }
@@ -170,7 +176,7 @@ final class SelectionMonitor {
     }
 
     private func readForHotkey() {
-        guard AXIsProcessTrusted() else { return }
+        guard AXIsProcessTrusted() else { onClipboard?(); return }
         switch reader.read(at: Self.pointerAX(), restoreTables: true) {
         case .selection(let sel):
             onSelection?(sel, .hotkey)

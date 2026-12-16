@@ -30,6 +30,129 @@ if let i = CommandLine.arguments.firstIndex(of: "--review-gemini"), CommandLine.
     exit(0)
 }
 
+// `HoverRead --review-apple <page.txt>`: the same with Apple's on-device model.
+if let i = CommandLine.arguments.firstIndex(of: "--review-apple"), CommandLine.arguments.count > i + 1 {
+    let text = (try? String(contentsOfFile: CommandLine.arguments[i + 1], encoding: .utf8)) ?? ""
+    let semaphore = DispatchSemaphore(value: 0)
+    Task.detached {
+        print("status: \(AppleCardWriter.status)")
+        do {
+            let start = Date()
+            let deck = try await AppleCardWriter.deck(title: "Basic concepts of flexbox", text: text, focus: nil)
+            let cards = GeminiReview.verifyQuotes(deck.questions, in: text)
+            print(String(format: "%d cards in %.1fs, %d quotes found on the page", cards.count, Date().timeIntervalSince(start),
+                         cards.filter { $0.quote != nil }.count))
+            print("summary:", deck.summary ?? "-")
+            for c in cards { print("[\(c.kind)] \(c.prompt)\n   → \(c.answer) \(c.options) \(c.keyPoints)") }
+            if let explain = cards.first(where: { $0.kind == .explain }) {
+                let g = try await AppleCardWriter.grade(explain, answer: "Flexbox lays items out in one direction at a time.")
+                print("grade: \(g.score) \(g.feedback) missed: \(g.missed.count)")
+            }
+        } catch { print("FAIL: \(error.localizedDescription)") }
+        semaphore.signal()
+    }
+    semaphore.wait()
+    exit(0)
+}
+
+// `HoverRead --read-link <url> <out.txt>`: reads a link's article the way "Make a lesson from a link" does.
+if let i = CommandLine.arguments.firstIndex(of: "--read-link"), CommandLine.arguments.count > i + 2 {
+    MainActor.assumeIsolated {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+        Task { @MainActor in
+            let start = Date()
+            var out: String
+            do {
+                guard let url = LinkReader.normalize(CommandLine.arguments[i + 1]) else { throw LinkReader.Failure.badURL }
+                let page = try await LinkReader().read(url)
+                out = String(format: "time: %.1fs\n", Date().timeIntervalSince(start))
+                    + "title: \(page.title)\nwords: \(page.words)\nurl: \(page.url)\n---\n\(page.text)\n"
+            } catch { out = "FAIL: \(error.localizedDescription)\n" }
+            try? out.write(toFile: CommandLine.arguments[i + 2], atomically: true, encoding: .utf8)
+            exit(0)
+        }
+        app.run()
+    }
+}
+
+// `HoverRead --obsidian-export <vault>`: writes the saved lessons (and graph, if built) into a vault folder.
+if let i = CommandLine.arguments.firstIndex(of: "--obsidian-export"), CommandLine.arguments.count > i + 1 {
+    MainActor.assumeIsolated {
+        let review = ReviewCenter(speech: SpeechController(voices: VoiceSettings()))
+        let sync = ObsidianSync(review: review)
+        let previous = sync.vault
+        sync.vault = URL(fileURLWithPath: CommandLine.arguments[i + 1], isDirectory: true)
+        if CommandLine.arguments.contains("--graph") {
+            Task { @MainActor in
+                do { print("graph: \(try await sync.buildGraph()) concepts") } catch { print("FAIL graph: \(error.localizedDescription)") }
+                print("wrote \(sync.syncNow()) notes for \(review.lessons.count) lessons")
+                sync.vault = previous
+                exit(0)
+            }
+            NSApplication.shared.run()
+        }
+        print("wrote \(sync.syncNow()) notes for \(review.lessons.count) lessons")
+        sync.vault = previous
+    }
+    exit(0)
+}
+
+// `HoverRead --export-audio <in.txt> <out.m4a>`: "Save as audio" without the menu.
+if let i = CommandLine.arguments.firstIndex(of: "--export-audio"), CommandLine.arguments.count > i + 2 {
+    MainActor.assumeIsolated {
+        let text = (try? String(contentsOfFile: CommandLine.arguments[i + 1], encoding: .utf8)) ?? ""
+        let speech = SpeechController(voices: VoiceSettings())
+        Task { @MainActor in
+            let start = Date()
+            do {
+                let audio = try await speech.export(text, filter: .smart) { _ in }
+                try AudioFileWriter.writeM4A(audio, to: URL(fileURLWithPath: CommandLine.arguments[i + 2]))
+                print(String(format: "%.1fs of audio in %.1fs", audio.duration, Date().timeIntervalSince(start)))
+            } catch { print("FAIL: \(error.localizedDescription)") }
+            exit(0)
+        }
+        NSApplication.shared.run()
+    }
+}
+
+// `HoverRead --skip-test`: reads a three-section text muted, skips forward, back and changes speed,
+// and prints which sentence is playing after each step.
+if CommandLine.arguments.contains("--skip-test") {
+    MainActor.assumeIsolated {
+        let speech = SpeechController(voices: VoiceSettings())
+        speech.mute()
+        let section = { (n: String) in "# \(n)\n\n" + (1...8).map { "\(n) sentence \($0) is a little longer so that it takes a while to say aloud." }.joined(separator: " ") }
+        let text = ["Alpha", "Bravo", "Charlie"].map(section).joined(separator: "\n\n")
+        let pace = speech.voices.pace
+        speech.speak(text, filter: .smart)
+        @MainActor func now() -> String { speech.nowPlaying()?.sentenceText ?? "-" }
+        let steps: [(Double, String, @MainActor () -> Void)] = [
+            (6, "start", {}),
+            (0, "next", { speech.skip(sections: 1) }),
+            (2.5, "after next", {}),
+            (0, "next", { speech.skip(sections: 1) }),
+            (6, "after next", {}),
+            (0, "back", { speech.skip(sections: -1) }),
+            (2.5, "after back (start of this section)", {}),
+            (0, "back", { speech.skip(sections: -1) }),
+            (2.5, "after back again (previous section)", {}),
+            (0, "faster", { speech.stepPace(1) }),
+            (2.5, "after faster", {}),
+        ]
+        Task { @MainActor in
+            for (wait, label, action) in steps {
+                action()
+                try? await Task.sleep(for: .seconds(wait))
+                if wait > 0 { print("\(label): \(now()) (pace \(speech.voices.pace.rawValue))") }
+            }
+            speech.voices.pace = pace
+            exit(0)
+        }
+        NSApplication.shared.run()
+    }
+}
+
 // `HoverRead --self-test`: runs filter → chunking → Phonon synthesis without playing audio,
 // to check the bundled runtime and model from inside the built app.
 if CommandLine.arguments.contains("--self-test") {

@@ -226,7 +226,7 @@ private struct ActionBarView: View {
             }
             if speech.isSpeaking {
                 Divider()
-                NowReading(speech: speech)
+                NowReading(speech: speech, voices: voices)
             }
         }
         .fixedSize()
@@ -236,17 +236,34 @@ private struct ActionBarView: View {
     }
 }
 
-/// The sentence being read, with the current word marked, and how far through the text it is.
+/// The sentence being read, with the current word marked, how far through the text it is,
+/// and buttons to skip sections and change speed.
 private struct NowReading: View {
     @ObservedObject var speech: SpeechController
+    @ObservedObject var voices: VoiceSettings
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.12)) { _ in
             let now = speech.nowPlaying()
             VStack(alignment: .leading, spacing: 4) {
-                ProgressView(value: now?.progress ?? 0)
-                    .progressViewStyle(.linear)
-                    .controlSize(.mini)
+                HStack(spacing: 0) {
+                    ProgressView(value: now?.progress ?? 0)
+                        .progressViewStyle(.linear)
+                        .controlSize(.mini)
+                    if speech.canSkip {
+                        BarButton(title: nil, symbol: "backward.end.fill", help: "Previous section (⌃⌥[)") { speech.skip(sections: -1) }
+                        BarButton(title: nil, symbol: "forward.end.fill", help: "Next section (⌃⌥])") { speech.skip(sections: 1) }
+                        BarButton(title: nil, symbol: "tortoise.fill", help: "Slower") { speech.stepPace(-1) }
+                            .disabled(voices.pace == .slower)
+                        Text(Self.speedLabel(voices.pace))
+                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 44)
+                            .help("Speed: \(voices.pace.title)")
+                        BarButton(title: nil, symbol: "hare.fill", help: "Faster") { speech.stepPace(1) }
+                            .disabled(voices.pace == .faster)
+                    }
+                }
                 Text(now.map(Self.marked) ?? AttributedString("Starting…"))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
@@ -255,6 +272,15 @@ private struct NowReading: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
+        }
+    }
+
+    static func speedLabel(_ pace: Pace) -> String {
+        switch pace {
+        case .slower: return "Slow"
+        case .normal: return "Normal"
+        case .quick: return "Quick"
+        case .faster: return "Fast"
         }
     }
 

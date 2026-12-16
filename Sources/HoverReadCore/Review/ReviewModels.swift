@@ -29,9 +29,12 @@ public struct ReviewQuestion: Codable, Sendable, Identifiable, Equatable {
     public var keyPoints: [String]
     /// Shown on the back of the card: the source sentence, or why the answer is right.
     public var explanation: String
+    /// A sentence copied exactly from the page, to link back to it (`#:~:text=`). Nil if unknown.
+    public var quote: String?
 
     public init(id: UUID = UUID(), kind: QuestionKind, prompt: String, answer: String, accepted: [String] = [],
-                options: [String] = [], answerIndex: Int = 0, keyPoints: [String] = [], explanation: String = "") {
+                options: [String] = [], answerIndex: Int = 0, keyPoints: [String] = [], explanation: String = "",
+                quote: String? = nil) {
         self.id = id
         self.kind = kind
         self.prompt = prompt
@@ -41,6 +44,7 @@ public struct ReviewQuestion: Codable, Sendable, Identifiable, Equatable {
         self.answerIndex = answerIndex
         self.keyPoints = keyPoints
         self.explanation = explanation
+        self.quote = quote
     }
 
     /// A card is usable when its parts agree: one blank, the answer among the options, and so on.
@@ -64,7 +68,11 @@ public struct ReviewQuestion: Codable, Sendable, Identifiable, Equatable {
 
 /// Where a lesson's cards came from.
 public enum QuestionSource: String, Codable, Sendable {
-    case onDevice, gemini
+    /// Picked from the page by rules (`QuestionGenerator`).
+    case onDevice
+    /// Written by Apple's on-device language model.
+    case apple
+    case gemini
 }
 
 /// One finished review of a lesson.
@@ -95,6 +103,10 @@ public struct Lesson: Codable, Sendable, Identifiable, Equatable {
     public var questionSource: QuestionSource
     public var schedule: ReviewSchedule
     public var history: [ReviewResult]
+    /// Two or three sentences on what the page says.
+    public var summary: String?
+    /// True when you saved it yourself with the cards button (a highlight), not by listening.
+    public var savedByHand: Bool?
 
     public init(id: UUID = UUID(), key: String, title: String, section: String? = nil, url: String? = nil,
                 appName: String, text: String, createdAt: Date, questions: [ReviewQuestion] = [],
@@ -120,6 +132,15 @@ public struct Lesson: Codable, Sendable, Identifiable, Equatable {
 
     public func isDue(at now: Date) -> Bool { !questions.isEmpty && schedule.due <= now }
 
+    /// The page, scrolled to `quote` and highlighted by the browser (a text fragment link).
+    public func link(to quote: String?) -> URL? {
+        guard let url, var parts = URLComponents(string: url), parts.host != nil else { return nil }
+        parts.fragment = nil
+        guard var base = parts.string else { return nil }
+        if let quote, let fragment = TextFragment.directive(for: quote) { base += "#:~:text=" + fragment }
+        return URL(string: base)
+    }
+
     /// Identifies a source: the page URL (without the #fragment) plus the section, else the app and title.
     public static func key(url: String?, section: String?, appName: String, title: String, text: String) -> String {
         if let url, var parts = URLComponents(string: url), parts.host != nil {
@@ -131,33 +152,120 @@ public struct Lesson: Codable, Sendable, Identifiable, Equatable {
     }
 }
 
-/// Spaced repetition: each good review roughly doubles the wait; a poor one starts over.
+/// Spaced repetition with FSRS-5 (Free Spaced Repetition Scheduler), the model Anki and many
+/// newer apps use: each lesson keeps a memory *stability* (days until recall drops to 90%) and a
+/// *difficulty* (1–10). A review's grade updates both, and the next review is due when recall is
+/// predicted to fall to the target retention. Easy lessons spread out fast; hard ones come back soon.
 public struct ReviewSchedule: Codable, Sendable, Equatable {
-    /// Days to wait after reaching each step.
-    public static let intervals: [Double] = [1, 3, 7, 16, 35, 90]
-    public static let passing = 0.8
-    public static let partial = 0.5
+    /// FSRS-5 default parameters.
+    public static let w: [Double] = [0.40255, 1.18385, 3.173, 15.69105, 7.1949, 0.5345, 1.4604, 0.0046, 1.54575, 0.1192,
+                                     1.01925, 1.9395, 0.11, 0.29605, 2.2698, 0.2315, 2.9898, 0.51655, 0.6621]
+    public static let retention = 0.9
+    static let decay = -0.5
+    static let factor = 19.0 / 81.0
+    public static let maximumDays = 365.0
 
-    /// Good reviews in a row (capped at the last interval).
-    public var step: Int
+    /// The four FSRS grades, from a lesson's score.
+    public enum Grade: Int, Sendable { case again = 1, hard, good, easy }
+
     public var due: Date
+    /// Days until recall drops to 90%. Nil before the first review.
+    public var stability: Double?
+    public var difficulty: Double?
+    public var lastReview: Date?
+    public var reviews: Int?
+    public var lapses: Int?
+    /// Good reviews in a row (for the progress dots).
+    public var step: Int
 
     public init(createdAt: Date) {
         step = 0
-        due = createdAt.addingTimeInterval(Self.intervals[0] * 86_400)
+        due = createdAt.addingTimeInterval(86_400) // first review: the next day, after sleep
     }
 
-    public var isMastered: Bool { step >= Self.intervals.count - 1 }
-    public var nextInterval: Double { Self.intervals[min(step, Self.intervals.count - 1)] }
+    public var isMastered: Bool { (stability ?? 0) >= 90 }
 
-    /// ≥ 80 %: move up a step. 50–80 %: same wait again. Below 50 %: back to tomorrow.
+    /// Memory strength in five steps (remembered for 3, 7, 21, 45, 90+ days), for the progress dots.
+    public static let strengthSteps: [Double] = [3, 7, 21, 45, 90]
+    public var strength: Int {
+        guard let s = stability else { return 0 }
+        return Self.strengthSteps.filter { s >= $0 * 0.95 }.count
+    }
+
+    /// ≥ 95 % easy (good on a first review), ≥ 80 % good, ≥ 50 % hard, below that forgotten.
+    public static func grade(score: Double, firstReview: Bool) -> Grade {
+        if score < 0.5 { return .again }
+        if score < 0.8 { return .hard }
+        if score < 0.95 || firstReview { return .good }
+        return .easy
+    }
+
+    /// Predicted chance of recalling after `days` with stability `s`.
+    public static func retrievability(days: Double, stability s: Double) -> Double {
+        pow(1 + factor * days / s, decay)
+    }
+
+    /// Days until recall falls to the target retention.
+    public static func interval(stability s: Double) -> Double {
+        let days = s / factor * (pow(retention, 1 / decay) - 1)
+        return min(maximumDays, max(1, days.rounded()))
+    }
+
     public mutating func record(score: Double, at now: Date) {
-        if score >= Self.passing {
-            step = min(step + 1, Self.intervals.count - 1)
-        } else if score < Self.partial {
-            step = 0
+        let w = Self.w
+        let g = Self.grade(score: score, firstReview: stability == nil)
+        let G = Double(g.rawValue)
+        func initialDifficulty(_ G: Double) -> Double { w[4] - exp(w[5] * (G - 1)) + 1 }
+        func clampD(_ d: Double) -> Double { min(10, max(1, d)) }
+
+        if let s = stability, let d = difficulty, let last = lastReview {
+            let days = max(0, now.timeIntervalSince(last) / 86_400)
+            let r = Self.retrievability(days: days, stability: s)
+            var next: Double
+            if days < 1 {
+                // Same-day review (practising early): a small nudge only.
+                next = min(s * exp(w[17] * (G - 3 + w[18])), s * 1.5)
+            } else if g == .again {
+                next = w[11] * pow(d, -w[12]) * (pow(s + 1, w[13]) - 1) * exp(w[14] * (1 - r))
+                next = min(next, s)
+            } else {
+                let hard = g == .hard ? w[15] : 1, easy = g == .easy ? w[16] : 1
+                next = s * (exp(w[8]) * (11 - d) * pow(s, -w[9]) * (exp(w[10] * (1 - r)) - 1) * hard * easy + 1)
+            }
+            let delta = -w[6] * (G - 3)
+            let moved = d + delta * (10 - d) / 9
+            difficulty = clampD(w[7] * initialDifficulty(4) + (1 - w[7]) * moved)
+            stability = max(0.1, next)
+        } else {
+            stability = w[g.rawValue - 1]
+            difficulty = clampD(initialDifficulty(G))
         }
-        due = now.addingTimeInterval(nextInterval * 86_400)
+        lastReview = now
+        reviews = (reviews ?? 0) + 1
+        if g == .again { lapses = (lapses ?? 0) + 1; step = 0 } else if g != .hard { step += 1 }
+        var days = Self.interval(stability: stability!)
+        // Relearning step: something just forgotten comes back within two days, whatever its history.
+        if g == .again { days = min(days, 2) }
+        due = now.addingTimeInterval(days * 86_400)
+    }
+}
+
+/// Text fragment links (`https://page#:~:text=start,end`), which Safari and Chromium browsers
+/// open scrolled to that text with it highlighted.
+public enum TextFragment {
+    public static func directive(for quote: String) -> String? {
+        let words = quote.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: ".!?;:"))
+            .split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !words.isEmpty else { return nil }
+        if words.count <= 8 { return encode(words.joined(separator: " ")) }
+        return encode(words.prefix(4).joined(separator: " ")) + "," + encode(words.suffix(4).joined(separator: " "))
+    }
+
+    /// Percent-encoding, plus the characters the directive itself uses (`-`, `,`, `&`).
+    static func encode(_ s: String) -> String {
+        var allowed = CharacterSet.urlFragmentAllowed
+        allowed.remove(charactersIn: "-,&#")
+        return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
     }
 }
 

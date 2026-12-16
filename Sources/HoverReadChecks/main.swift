@@ -429,12 +429,31 @@ check("own words: poor answer misses", poor.score < 0.2 && poor.missed.count == 
 var schedule = ReviewSchedule(createdAt: Date(timeIntervalSince1970: 0))
 check("schedule: first review tomorrow", schedule.due.timeIntervalSince1970, 86_400)
 let day = { (d: Double) in Date(timeIntervalSince1970: d * 86_400) }
-schedule.record(score: 0.9, at: day(1)); check("schedule: good → 3 days", schedule.due, day(4))
-schedule.record(score: 1, at: day(4)); check("schedule: good → 7 days", schedule.due, day(11))
-schedule.record(score: 0.6, at: day(11)); check("schedule: partial → same wait", schedule.due, day(18))
-schedule.record(score: 0.2, at: day(18)); check("schedule: poor → tomorrow", "\(schedule.step) \(schedule.due)", "0 \(day(19))")
-for _ in 0..<10 { schedule.record(score: 1, at: day(20)) }
-check("schedule: tops out at 90 days", "\(schedule.isMastered) \(schedule.due)", "true \(day(110))")
+schedule.record(score: 0.9, at: day(1)); check("fsrs: first good → 3 days", schedule.due, day(4))
+var forgot = ReviewSchedule(createdAt: day(0)); forgot.record(score: 0.2, at: day(1))
+check("fsrs: first forgotten → tomorrow", forgot.due, day(2))
+var gaps: [Double] = []
+var t = day(1), s2 = ReviewSchedule(createdAt: day(0))
+for _ in 0..<5 { s2.record(score: 0.9, at: t); gaps.append(s2.due.timeIntervalSince(t) / 86_400); t = s2.due }
+check("fsrs: waits grow with each good review", zip(gaps, gaps.dropFirst()).allSatisfy { $0 < $1 } && gaps.last! > 30, true)
+let before = s2.stability!
+s2.record(score: 0.1, at: t)
+if ProcessInfo.processInfo.environment["SHOW_CARDS"] != nil { print("lapse:", before, s2.stability!, s2.due.timeIntervalSince(t) / 86_400, s2.lapses as Any) }
+check("fsrs: a lapse shortens the wait", s2.stability! < before / 2 && s2.due.timeIntervalSince(t) <= 2 * 86_400 && s2.lapses == 1, true)
+var hard = ReviewSchedule(createdAt: day(0)); hard.record(score: 0.9, at: day(1)); hard.record(score: 0.6, at: day(4))
+var easy = ReviewSchedule(createdAt: day(0)); easy.record(score: 0.9, at: day(1)); easy.record(score: 1, at: day(4))
+let goodDue = day(4).addingTimeInterval(gaps[1] * 86_400)
+check("fsrs: hard < good < easy", hard.due < goodDue && goodDue < easy.due, true)
+check("fsrs: difficulty rises after hard", hard.difficulty! > easy.difficulty!, true)
+var capped = ReviewSchedule(createdAt: day(0)); t = day(1)
+for _ in 0..<20 { capped.record(score: 1, at: t); t = capped.due }
+check("fsrs: caps at a year, mastered", capped.isMastered && capped.due.timeIntervalSince(capped.lastReview!) <= 365 * 86_400 && capped.strength == 5, true)
+var early = ReviewSchedule(createdAt: day(0)); early.record(score: 0.9, at: day(1)); let s0 = early.stability!
+early.record(score: 1, at: day(1.2))
+check("fsrs: same-day practice is a small nudge", early.stability! > s0 && early.stability! < s0 * 1.6, true)
+// Old lesson files (fixed steps, no stability) still load and schedule.
+let old = try! JSONDecoder().decode(ReviewSchedule.self, from: Data(#"{"due":0,"step":2}"#.utf8))
+check("fsrs: old schedules decode", old.stability == nil && old.step == 2, true)
 
 check("lesson key: URL without fragment, plus section",
       Lesson.key(url: "https://developer.mozilla.org/en-US/docs/flexbox#axes", section: "Alignment", appName: "Safari", title: "t", text: ""),
@@ -480,6 +499,104 @@ check("chime: starts silent (no click)", chime.prefix(20).map(abs).max().map { $
 check("chime: ends silent", chime.suffix(50).map(abs).max().map { $0 < 0.001 }, true)
 check("chime: about two seconds", chime.count, 83_790)
 check("chime: valid WAV", WAV.decode(Chime.wav())?.samples.count, 83_790)
+
+// Links back to the exact sentence.
+check("fragment: short quote whole", TextFragment.directive(for: "The main axis follows flex-direction."), "The%20main%20axis%20follows%20flex%2Ddirection")
+check("fragment: long quote as start,end",
+      TextFragment.directive(for: "Flexbox lays out items in one dimension at a time, either as a row or as a column."),
+      "Flexbox%20lays%20out%20items,or%20as%20a%20column")
+let linked = Lesson(key: "k", title: "Flex", url: "https://example.com/flex#old", appName: "Safari", text: "", createdAt: .now)
+check("fragment: link replaces the old anchor", linked.link(to: "The main axis follows flex-direction.")?.absoluteString,
+      "https://example.com/flex#:~:text=The%20main%20axis%20follows%20flex%2Ddirection")
+check("fragment: no URL, no link", Lesson(key: "k", title: "t", appName: "Notes", text: "", createdAt: .now).link(to: "a b c d"), nil as URL?)
+
+let quoted = [ReviewQuestion(kind: .cloze, prompt: "p", answer: "a", quote: "The main axis is defined by the flex-direction property."),
+              ReviewQuestion(kind: .cloze, prompt: "p", answer: "a", quote: "The main axis is invented here.")]
+check("gemini: quotes kept only if on the page", GeminiReview.verifyQuotes(quoted, in: flexbox).map { $0.quote != nil }, [true, false])
+let deckJSON = goodJSON.replacingOccurrences(of: #""explain":"#, with: #""summary":"Flexbox aligns items along two axes.","explain":"#)
+check("gemini: summary parsed", GeminiReview.parseDeck(geminiResponse(deckJSON))?.summary, "Flexbox aligns items along two axes.")
+let dig = QuestionGenerator.digest(title: "Flexbox", text: flexbox)
+check("digest: a summary and key terms", !dig.summary.isEmpty && dig.summary.count < 600 && dig.keyTerms.count >= 3, true)
+if ProcessInfo.processInfo.environment["SHOW_CARDS"] != nil { print("digest:", dig.summary, dig.keyTerms) }
+
+// Knowledge graph.
+let graphJSON = #"""
+{"concepts":[{"name":"Flexbox","description":"One-dimensional CSS layout.","lessons":[0,7],"related":[{"name":"css grid","relation":"contrasts with"},{"name":"Nowhere","relation":"x"}]},
+ {"name":"CSS Grid","description":"Two-dimensional layout.","lessons":[1],"related":[{"name":"CSS Grid","relation":"self"}]},
+ {"name":"flexbox","description":"duplicate","lessons":[1],"related":[]},
+ {"name":"Orphan","description":"","lessons":[],"related":[]}]}
+"""#
+let graph = GeminiReview.parseGraph(geminiResponse(graphJSON), lessonCount: 2)
+check("graph: duplicates and orphans dropped", graph?.concepts.map(\.name), ["Flexbox", "CSS Grid"])
+check("graph: bad lesson indexes dropped", graph?.concepts.first?.lessons, [0])
+check("graph: links canonical, no dangling or self links", graph?.concepts.map { $0.related.map(\.name) }, [["CSS Grid"], []])
+let graphReq = String(data: GeminiReview.graphRequest([.init(title: "Flex", summary: "S", keyTerms: ["axis"])], existingConcepts: []), encoding: .utf8) ?? ""
+check("graph: request sends summaries, not page text", graphReq.contains("Key terms: axis") && !graphReq.contains("justify-content"), true)
+check("obsidian: clean names", ObsidianNote.cleanName("  A/B: [test]?  #1. "), "A B test 1")
+
+// Obsidian notes.
+var note = Lesson(key: "k", title: "Flexbox guide", url: "https://example.com/flex", appName: "Safari", text: flexbox, createdAt: day(0))
+note.questions = QuestionGenerator.make(title: "Flexbox guide", text: flexbox)
+note.summary = "Flexbox aligns items."
+let first = ObsidianNote.render(note, concepts: ["Flexbox"], existing: nil)
+check("obsidian: managed front matter", first.hasPrefix("---\nhoverread: managed\ntitle: \"Flexbox guide\""), true)
+check("obsidian: summary, concept link, cards", first.contains("> [!summary]\n> Flexbox aligns items.") && first.contains("[[Concepts/Flexbox|Flexbox]]") && first.contains("> [!question]-"), true)
+check("obsidian: cards link to the sentence", first.contains("#:~:text="), true)
+let edited = first + "I should try this on my blog.\n"
+let second = ObsidianNote.render(note, concepts: [], existing: edited)
+check("obsidian: my notes survive a sync", second.hasSuffix("## My notes\n\nI should try this on my blog.\n"), true)
+check("obsidian: hand-made files are left alone", ObsidianNote.isManaged("# My own note\n"), false)
+check("obsidian: own files managed", ObsidianNote.isManaged(first) && ObsidianNote.isManaged(nil), true)
+let conceptNote = ObsidianNote.renderConcept(graph!.concepts[0], lessons: [note], existing: nil)
+check("obsidian: concept note links lessons and concepts",
+      conceptNote.contains("[[HoverRead/Flexbox guide|Flexbox guide]]") && conceptNote.contains("contrasts with [[Concepts/CSS Grid|CSS Grid]]"), true)
+
+// Daily highlights.
+var saved = Lesson(key: "s", title: "Saved", appName: "Notes", text: "A short passage I saved by hand.", createdAt: day(0))
+saved.savedByHand = true
+let today = DailyHighlights.pick(from: [note, saved], on: day(100))
+check("highlights: same all day", today, DailyHighlights.pick(from: [note, saved], on: day(100).addingTimeInterval(3600)))
+check("highlights: one per lesson first", Set(today.prefix(2).map(\.lessonID)).count, 2)
+var twin = note; twin.id = UUID()
+check("highlights: a sentence shows once", Set(DailyHighlights.pick(from: [note, twin], on: day(100), count: 6).map(\.text)).count,
+      DailyHighlights.pick(from: [note, twin], on: day(100), count: 6).count)
+check("highlights: changes day to day", (101..<108).contains { DailyHighlights.pick(from: [note, saved], on: day(Double($0))) != today }, true)
+
+// Pages read from a link: DOM JSON → the same tree the Accessibility API gives.
+let domJSON = #"""
+{"r":"AXWebArea","t":"Flexbox guide","k":[{"r":"AXGroup","k":[
+ {"r":"AXGroup","s":"AXLandmarkNavigation","k":[{"r":"AXLink","k":[{"r":"AXStaticText","v":"Home"}]},{"r":"AXLink","k":[{"r":"AXStaticText","v":"Docs"}]}]},
+ {"r":"AXGroup","s":"AXLandmarkMain","k":[
+  {"r":"AXHeading","n":1,"k":[{"r":"AXStaticText","v":"Flexbox guide"}]},
+  {"r":"AXGroup","k":[{"r":"AXStaticText","v":"Flexbox lays out items in "},{"r":"AXGroup","s":"HRInline","k":[{"r":"AXStaticText","v":"one dimension"}]},{"r":"AXStaticText","v":" at a time, as a row or a column. It is the simplest way to align things on a page and it works in every browser today."}]},
+  {"r":"AXHeading","n":2,"k":[{"r":"AXStaticText","v":"Axes"}]},
+  {"r":"AXGroup","k":[{"r":"AXStaticText","v":"The main axis follows flex-direction, and the cross axis runs across it. Justify-content aligns items on the main axis while align-items works on the cross axis."}]}]},
+ {"r":"AXGroup","s":"AXLandmarkContentInfo","k":[{"r":"AXStaticText","v":"© 2026 Example"}]}]}]}
+"""#
+let dom = DOMTree.parse(Data(domJSON.utf8))
+check("dom: parsed with title", dom?.title, "Flexbox guide")
+let fromLink = dom.flatMap { ArticleExtractor.extract($0.page) }
+check("dom: inline elements stay in the sentence", fromLink?.text.contains("items in one dimension at a time") ?? false, true)
+check("dom: nav and footer skipped, headings kept",
+      fromLink.map { !$0.text.contains("Docs") && !$0.text.contains("© 2026") && $0.text.contains("Axes") }, true)
+check("dom: garbage", DOMTree.parse(Data("[]".utf8)) == nil, true)
+
+// Local API: HTTP parsing and who may call it.
+let rawReq = "POST /v1/speak?x=1 HTTP/1.1\r\nHost: 127.0.0.1:47823\r\nAuthorization: Bearer abc\r\nContent-Length: 14\r\n\r\n{\"text\":\"hey\"}"
+if case .complete(let r) = LocalHTTP.parse(Data(rawReq.utf8)) {
+    check("api: request parsed", [r.method, r.path, r.query["x"] ?? "", r.json?["text"] as? String ?? ""], ["POST", "/v1/speak", "1", "hey"])
+    check("api: right token passes", LocalHTTP.refusal(r, token: "abc", port: 47823) == nil, true)
+    check("api: wrong token refused", LocalHTTP.refusal(r, token: "abd", port: 47823)?.status, 401)
+    var fromPage = r; fromPage.headers["origin"] = "https://evil.example"
+    check("api: web pages refused", LocalHTTP.refusal(fromPage, token: "abc", port: 47823)?.status, 403)
+    var rebound = r; rebound.headers["host"] = "evil.example:47823"
+    check("api: other hosts refused (DNS rebinding)", LocalHTTP.refusal(rebound, token: "abc", port: 47823)?.status, 403)
+    check("api: empty token never passes", LocalHTTP.refusal(r, token: "", port: 47823)?.status, 401)
+} else { check("api: request parsed", false, true) }
+check("api: waits for the body", LocalHTTP.parse(Data(String(rawReq.dropLast(4)).utf8)), .needMore)
+check("api: garbage", LocalHTTP.parse(Data("hello\r\n\r\n".utf8)), .invalid)
+check("api: huge body refused", LocalHTTP.parse(Data("POST / HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n".utf8)), .invalid)
+check("api: response", String(decoding: LocalHTTP.response(200, ["ok": true]), as: UTF8.self).hasSuffix("Content-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}"), true)
 
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

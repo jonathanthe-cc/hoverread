@@ -94,6 +94,7 @@ public enum WebBoilerplate {
         "AXCodeStyleGroup", "AXStrongStyleGroup", "AXEmphasisStyleGroup", "AXTimeGroup",
         "AXSubscriptStyleGroup", "AXSuperscriptStyleGroup", "AXInsertStyleGroup", "AXDeleteStyleGroup",
         "AXMarkStyleGroup", "AXHighlightStyleGroup",
+        "HRInline",  // inline elements in pages read from a link (see DOMTree)
     ]
 
     /// `<summary>`: WebKit calls it a disclosure triangle, Chromium a button. Headings often sit inside.

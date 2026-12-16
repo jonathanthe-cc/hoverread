@@ -14,6 +14,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var cancellables = Set<AnyCancellable>()
     private var trustTimer: Timer?
     private var lastSelection: CapturedSelection?
+    private var obsidian: ObsidianSync!
+    private var api: LocalAPI!
+    private var exportTask: Task<Void, Never>?
+    private var exportProgress: Double?
 
     private let defaults = UserDefaults.standard
     private var hoverEnabled: Bool {
@@ -58,6 +62,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         bar.onSpeak = { [weak self] sel in self?.review.listening(to: sel) }
+        obsidian = ObsidianSync(review: review)
+        review.onChange = { [weak self] in self?.obsidian.scheduleSync() }
+        api = LocalAPI { [weak self] request in await self?.handleAPI(request) ?? (500, ["error": "Not ready"]) }
+        if api.enabled { api.start() }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
@@ -91,6 +99,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.bar.hide()
             }
         }
+        monitor.onClipboard = { [weak self] in
+            MainActor.assumeIsolated { self?.readClipboard() }
+        }
+        monitor.onSkip = { [weak self] n in
+            MainActor.assumeIsolated { self?.speech.skip(sections: n) }
+        }
         monitor.start()
     }
 
@@ -104,11 +118,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Menu bar
 
     private func updateIcon() {
+        statusItem.button?.title = exportProgress.map { " \(Int($0 * 100))%" } ?? ""
+        statusItem.button?.imagePosition = .imageLeading
         if !AXIsProcessTrusted() {
             let warning = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: "HoverRead needs Accessibility permission")
             warning?.isTemplate = true
             statusItem.button?.image = warning
-            statusItem.button?.toolTip = "HoverRead needs Accessibility permission"
+            statusItem.button?.toolTip = "HoverRead: clipboard mode. Copy text and press ⌥⌘R. Grant Accessibility to read highlights directly."
             return
         }
         statusItem.button?.image = MenuBarIcon.image(speaking: speech?.isSpeaking == true)
@@ -119,6 +135,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.removeAllItems()
 
         if !AXIsProcessTrusted() {
+            let note = NSMenuItem(title: "Clipboard mode: copy text, then press ⌥⌘R", action: nil, keyEquivalent: "")
+            note.isEnabled = false
+            menu.addItem(note)
             menu.addItem(item("Grant Accessibility permission…", #selector(openAccessibilitySettings)))
             menu.addItem(.separator())
         }
@@ -133,12 +152,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("Read selection now (⌥⌘R)", #selector(readNow)))
         menu.addItem(item("Read page or section under pointer (⌃⌥A)", #selector(readPage)))
         menu.addItem(item("Read article in front window (⌃⌥W)", #selector(readArticle)))
+        menu.addItem(item("Read clipboard", #selector(readClipboardItem)))
+        if exportTask != nil {
+            menu.addItem(item("Stop saving audio (\(Int((exportProgress ?? 0) * 100))%)", #selector(cancelExport)))
+        } else {
+            let save = item("Save last reading as audio…", #selector(saveAudio))
+            save.isEnabled = lastSelection != nil && speech.usesPhonon
+            menu.addItem(save)
+        }
         menu.addItem(.separator())
         let dueCount = review.due.count
         let reviewItem = item(dueCount > 0 ? "Review lessons… (\(dueCount) due)" : "Review lessons…", #selector(openReview))
         reviewItem.image = NSImage(systemSymbolName: "rectangle.stack", accessibilityDescription: nil)
         menu.addItem(reviewItem)
+        menu.addItem(item("Make a lesson from a link…", #selector(lessonFromLink)))
         addReviewMenu(to: menu)
+        addObsidianMenu(to: menu)
+        addAPIMenu(to: menu)
         menu.addItem(.separator())
 
         let hover = item("Show actions on hover", #selector(toggleHover))
@@ -196,11 +226,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sub.addItem(remind)
         sub.addItem(.separator())
         sub.addItem(NSMenuItem.sectionHeader(title: "Cards written by"))
-        for (writer, title) in [(ReviewCenter.CardWriter.onDevice, "This Mac (private)"),
+        let apple = AppleCardWriter.status
+        for (writer, title) in [(ReviewCenter.CardWriter.apple, "Apple Intelligence (on this Mac)"),
+                                (.onDevice, "HoverRead's sentence picker (on this Mac)"),
                                 (.gemini, "Gemini (sends the page text to Google)")] {
             let i = item(title, #selector(chooseCardWriter(_:)))
             i.representedObject = writer.rawValue
             i.state = review.cardWriter == writer ? .on : .off
+            if writer == .apple, case .unavailable(let why) = apple { i.isEnabled = false; i.toolTip = why }
             sub.addItem(i)
         }
         sub.addItem(.separator())
@@ -211,6 +244,252 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func openReview() { review.openWindow(start: false) }
+
+    // MARK: - Lessons from links
+
+    @objc private func lessonFromLink() {
+        let alert = NSAlert()
+        alert.messageText = "Make a lesson from a link"
+        alert.informativeText = "HoverRead opens the page out of sight (no cookies or logins), takes the article and makes cards from it."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
+        field.placeholderString = "https://…"
+        if let clip = NSPasteboard.general.string(forType: .string), LinkReader.normalize(clip) != nil, clip.count < 2000 {
+            field.stringValue = clip.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Make Lesson")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let raw = field.stringValue
+        Task { await self.addLesson(fromLink: raw, openWindow: true) }
+    }
+
+    /// Reads the article at `raw` and saves it as a lesson. Returns an API-style result.
+    @discardableResult
+    private func addLesson(fromLink raw: String, openWindow: Bool) async -> (Int, Any) {
+        guard let url = LinkReader.normalize(raw) else { return (400, ["error": LinkReader.Failure.badURL.localizedDescription]) }
+        review.notice = "Reading \(url.host() ?? "the page")…"
+        if openWindow { review.openWindow() }
+        do {
+            let page = try await LinkReader().read(url)
+            switch review.addArticle(text: page.text, title: page.title, url: page.url) {
+            case .added(let l):
+                review.notice = "Added “\(l.title)” (\(page.words) words)."
+                return (200, ["status": "added", "id": l.id.uuidString, "title": l.title])
+            case .alreadySaved(let l):
+                review.notice = "“\(l.title)” is already in your lessons."
+                return (200, ["status": "already saved", "id": l.id.uuidString, "title": l.title])
+            case .tooShort:
+                review.notice = "That page is too short for cards."
+                return (422, ["error": "too short for cards"])
+            }
+        } catch {
+            review.notice = error.localizedDescription
+            return (422, ["error": error.localizedDescription])
+        }
+    }
+
+    // MARK: - Clipboard mode
+
+    /// Reads whatever text is on the clipboard (works without the Accessibility permission).
+    private func readClipboard() {
+        guard let text = NSPasteboard.general.string(forType: .string),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { NSSound.beep(); return }
+        let sel = CapturedSelection(text: text, bounds: nil, appName: "Clipboard", bundleID: nil, pid: 0,
+                                    windowTitle: nil, source: .clipboard, label: "Clipboard")
+        lastSelection = sel
+        bar.show(sel)
+        bar.speak()
+    }
+
+    @objc private func readClipboardItem() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.readClipboard() }
+    }
+
+    // MARK: - Saving audio
+
+    @objc private func saveAudio() {
+        guard let sel = lastSelection else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.mpeg4Audio]
+        let base = ObsidianNote.cleanName(sel.pageTitle ?? sel.section ?? ReviewCenter.title(for: sel.text))
+        panel.nameFieldStringValue = (base.isEmpty ? "HoverRead" : base) + ".m4a"
+        panel.message = "HoverRead reads it into an audio file with your current voice. A long article takes a few minutes."
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let text = sel.text, filter = filterMode
+        exportProgress = 0
+        updateIcon()
+        exportTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let audio = try await self.speech.export(text, filter: filter) { [weak self] p in
+                    self?.exportProgress = p
+                    self?.updateIcon()
+                }
+                try AudioFileWriter.writeM4A(audio, to: url)
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } catch is CancellationError {
+            } catch {
+                let alert = NSAlert()
+                alert.messageText = "Couldn't save the audio"
+                alert.informativeText = error.localizedDescription
+                alert.runModal()
+            }
+            self.exportTask = nil
+            self.exportProgress = nil
+            self.updateIcon()
+        }
+    }
+
+    @objc private func cancelExport() { exportTask?.cancel() }
+
+    // MARK: - Obsidian
+
+    private func addObsidianMenu(to menu: NSMenu) {
+        let top = NSMenuItem(title: "Obsidian", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        if let vault = obsidian.vault {
+            let where_ = NSMenuItem(title: "Vault: \(vault.lastPathComponent) (notes in HoverRead/)", action: nil, keyEquivalent: "")
+            where_.isEnabled = false
+            sub.addItem(where_)
+            sub.addItem(item("Sync now", #selector(obsidianSync)))
+            let graph = item(obsidian.buildingGraph ? "Building knowledge graph…" : "Build knowledge graph with Gemini", #selector(obsidianGraph))
+            graph.isEnabled = !obsidian.buildingGraph
+            graph.toolTip = "Sends each lesson's title, summary and key terms (not the page text) to Gemini, which links them into concept notes."
+            sub.addItem(graph)
+            if let built = obsidian.graph?.built {
+                let info = NSMenuItem(title: "\(obsidian.graph?.concepts.count ?? 0) concepts, built \(built.formatted(.relative(presentation: .named)))", action: nil, keyEquivalent: "")
+                info.isEnabled = false
+                info.indentationLevel = 1
+                sub.addItem(info)
+            }
+            sub.addItem(item("Show notes in Finder", #selector(obsidianReveal)))
+            sub.addItem(.separator())
+            sub.addItem(item("Choose another vault…", #selector(obsidianChoose)))
+            sub.addItem(item("Stop syncing", #selector(obsidianStop)))
+        } else {
+            sub.addItem(item("Sync lessons to an Obsidian vault…", #selector(obsidianChoose)))
+        }
+        top.submenu = sub
+        menu.addItem(top)
+    }
+
+    @objc private func obsidianChoose() { _ = obsidian.chooseVault() }
+    @objc private func obsidianStop() { obsidian.disconnect() }
+    @objc private func obsidianSync() { obsidian.syncNow() }
+    @objc private func obsidianReveal() {
+        if let folder = obsidian.folder { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+    }
+    @objc private func obsidianGraph() {
+        Task {
+            do {
+                let n = try await obsidian.buildGraph()
+                review.notice = "Knowledge graph: \(n) concepts written to your vault."
+            } catch {
+                let alert = NSAlert()
+                alert.messageText = "Couldn't build the knowledge graph"
+                alert.informativeText = error.localizedDescription
+                alert.runModal()
+            }
+        }
+    }
+
+    // MARK: - Local API and hoverread:// links
+
+    private func addAPIMenu(to menu: NSMenu) {
+        let top = NSMenuItem(title: "Local API (Shortcuts, scripts)", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        let on = item("Allow local apps to control HoverRead", #selector(toggleAPI))
+        on.state = api.enabled ? .on : .off
+        sub.addItem(on)
+        let info = NSMenuItem(title: "http://127.0.0.1:\(LocalAPI.port)/v1/… with the token", action: nil, keyEquivalent: "")
+        info.isEnabled = false
+        sub.addItem(info)
+        sub.addItem(item("Copy token", #selector(copyAPIToken)))
+        sub.addItem(item("Copy example curl command", #selector(copyAPIExample)))
+        sub.addItem(item("Make a new token", #selector(newAPIToken)))
+        top.submenu = sub
+        menu.addItem(top)
+    }
+
+    @objc private func toggleAPI() { api.enabled.toggle() }
+    @objc private func newAPIToken() { api.newToken() }
+    @objc private func copyAPIToken() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(api.token, forType: .string)
+    }
+    @objc private func copyAPIExample() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("""
+        curl -s -X POST http://127.0.0.1:\(LocalAPI.port)/v1/speak -H "Authorization: Bearer \(api.token)" -d '{"text":"Hello from HoverRead"}'
+        """, forType: .string)
+    }
+
+    private func handleAPI(_ r: LocalHTTP.Request) async -> (Int, Any) {
+        let iso = ISO8601DateFormatter()
+        switch (r.method, r.path) {
+        case ("GET", "/v1/status"):
+            return (200, ["speaking": speech.isSpeaking, "lessons": review.lessons.count, "due": review.due.count,
+                          "accessibility": AXIsProcessTrusted()])
+        case ("POST", "/v1/speak"):
+            guard let text = r.json?["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { return (400, ["error": "Send {\"text\": \"...\"}"]) }
+            speech.speak(String(text.prefix(200_000)), filter: filterMode)
+            return (202, ["status": "speaking"])
+        case ("POST", "/v1/stop"):
+            speech.stop()
+            return (200, ["status": "stopped"])
+        case ("POST", "/v1/read-article"):
+            guard AXIsProcessTrusted() else { return (403, ["error": "Needs the Accessibility permission"]) }
+            monitor.readArticle()
+            return (202, ["status": "reading the front window's article"])
+        case ("GET", "/v1/lessons"):
+            return (200, ["lessons": review.lessons.map { l -> [String: Any] in
+                var o: [String: Any] = ["id": l.id.uuidString, "title": l.displayTitle, "cards": l.questions.count,
+                                        "due": iso.string(from: l.schedule.due), "reviews": l.history.count]
+                if let u = l.url { o["url"] = u }
+                if let s = l.summary { o["summary"] = s }
+                return o
+            }])
+        case ("POST", "/v1/lessons"):
+            let json = r.json ?? [:]
+            if let text = json["text"] as? String {
+                switch review.addArticle(text: text, title: json["title"] as? String, url: json["url"] as? String,
+                                         appName: json["app"] as? String ?? "Local API") {
+                case .added(let l): return (200, ["status": "added", "id": l.id.uuidString, "title": l.title])
+                case .alreadySaved(let l): return (200, ["status": "already saved", "id": l.id.uuidString, "title": l.title])
+                case .tooShort: return (422, ["error": "too short for cards (25 words or more)"])
+                }
+            }
+            if let url = json["url"] as? String { return await addLesson(fromLink: url, openWindow: false) }
+            return (400, ["error": "Send {\"url\": \"...\"} or {\"text\": \"...\", \"title\": \"...\"}"])
+        case (_, "/v1/status"), (_, "/v1/speak"), (_, "/v1/stop"), (_, "/v1/read-article"), (_, "/v1/lessons"):
+            return (405, ["error": "Method not allowed"])
+        default:
+            return (404, ["error": "Unknown endpoint"])
+        }
+    }
+
+    /// hoverread://speak?text=…, hoverread://review, hoverread://lesson?url=…, hoverread://read-clipboard
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls where url.scheme == "hoverread" {
+            let query = Dictionary(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+                .map { ($0.name, $0.value ?? "") } ?? [], uniquingKeysWith: { a, _ in a })
+            switch url.host() ?? "" {
+            case "speak":
+                if let text = query["text"], !text.isEmpty { speech.speak(String(text.prefix(200_000)), filter: filterMode) }
+            case "stop": speech.stop()
+            case "review": review.openWindow(start: query["start"] != nil)
+            case "lesson":
+                if let link = query["url"] { Task { await self.addLesson(fromLink: link, openWindow: true) } }
+            case "read-clipboard": readClipboard()
+            default: break
+            }
+        }
+    }
     @objc private func toggleAutoReview() { review.autoCapture.toggle() }
     @objc private func toggleReminders() { review.remindersOn.toggle() }
     @objc private func playChime() { review.playChime() }
@@ -328,6 +607,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func choosePace(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let p = Pace(rawValue: raw) else { return }
+        if speech.isSpeaking { speech.setPace(p); return } // carry on at the new speed
         speech.voices.pace = p
         speech.preview(speech.voices.voice(for: "en"))
     }

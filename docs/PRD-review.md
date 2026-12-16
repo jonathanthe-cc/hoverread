@@ -58,6 +58,9 @@ People read a lot and remember little, because the review step gets skipped. Rev
 | R2.3 | On-device distractors are other key terms of the same kind from the same page, which makes them plausible. One-off noun phrases are excluded because they may be tagger misreads. Numbers get nearby values with the same unit ("40 ms" → 80 ms, 20 ms, 60 ms). |
 | R2.4 | A definition sentence becomes a question: "Flexbox is a one-dimensional layout method …" → "Which of these is a one-dimensional layout method …?" Other sentences ask which option fills the blank. |
 | R2.5 | **Gemini (opt-in):** `gemini-3.5-flash-lite`, `generateContent` with a JSON response schema. The prompt asks for cards about concepts, definitions, how and why; no trivia (authors, dates, navigation); self-contained wording; the page's language. Every card is validated (R2.1). If any kind is missing, the on-device cards stay. |
+| R2.5a | **Apple Intelligence (opt-in, on device):** Apple's Foundation Models (macOS 26+, when Apple Intelligence is on) get the same brief as Gemini through a runtime-built generation schema, so the same strict parser checks the result. The page is cut to 6,500 characters to fit the ~4,000-token context. Measured on an M2 (8 GB): 6–7 cards in about 20 s. It sometimes marks a wrong option as correct, so it is offered as a choice, not the default. |
+| R2.5b | **Quotes:** Gemini and Apple's model return, for each blank and multiple-choice card, the page sentence it comes from. A quote is kept only if it really is on the page (4+ words, normalized match); on-device cards always quote their source sentence. |
+| R2.5c | **Summary:** each lesson gets two or three sentences on what the page says: from the AI writer when one is used, otherwise the page's most informative stand-alone sentences (`QuestionGenerator.digest`). Older lessons get one when loaded. |
 | R2.6 | Cards are deterministic for the same text (seeded shuffle), so a lesson doesn't change between launches. |
 | R2.7 | *Make new cards* (lesson context menu) regenerates them. |
 
@@ -69,7 +72,7 @@ People read a lot and remember little, because the review step gets skipped. Rev
 | R3.2 | Own words, on device: each key point counts as covered when the answer shares ≥ 34% of its content words (5-letter stems, common words ignored), and half-covered from 15%. The back says the check is rough and shows the model points. |
 | R3.3 | Own words with Gemini: only the question, key points, model answer and your answer are sent, **not the page**. It returns a 0–1 score, one or two sentences of feedback, and the missed points. If the call fails, the on-device check is used. |
 | R3.4 | You can override the own-words rating (Missed / Partly / Got it). That rating becomes the card's score. |
-| R3.5 | The lesson score is the mean of its card scores. At ≥ 80% the lesson moves up a step: 1 → 3 → 7 → 16 → 35 → 90 days. Between 50% and 80% it waits the same interval again. Below 50% it comes back tomorrow. |
+| R3.5 | The lesson score is the mean of its card scores, turned into an FSRS grade: below 50% *again*, below 80% *hard*, below 95% *good* (on a first review, also above), else *easy*. **FSRS-5** with its default weights keeps a memory *stability* (days until recall falls to 90%) and a *difficulty* (1–10) per lesson; the next review is due when predicted recall reaches 90%, capped at 365 days. First good review → 3 days; five good reviews in a row → over a month. A forgotten lesson loses most of its stability and comes back within 2 days (a relearning step). Practising early on the same day only nudges stability (at most ×1.5). Lessons saved with the old fixed steps still load and switch over at their next review. The tile shows five strength segments: remembered for 3, 7, 21, 45 and 90+ days. |
 | R3.6 | A new lesson is first due one day after it is made: sleep first, then recall. You can practise any lesson early by tapping it, which counts as a review. |
 
 ### R4 Reminders and sound
@@ -93,15 +96,33 @@ People read a lot and remember little, because the review step gets skipped. Rev
 | R5.5 | Cards **turn over** with a 3D flip (spring animation; the front shows until 90°). The back shows the result badge, the answer, what you said, and the source sentence with the answer highlighted. Next with ↩, Esc to leave. |
 | R5.6 | **Summary:** an animated score ring, "4 of 7 right", a line that fits the score, and the next review date. |
 | R5.7 | Light and dark mode. Every action works from the keyboard. |
+| R5.8 | Tiles show the lesson's summary (three lines). The back of a blank or multiple-choice card has **Open the page at this sentence**: a text fragment link (`#:~:text=start,end`, the first and last four words for long sentences) that Safari and Chromium browsers scroll to and highlight. |
+| R5.9 | **From your reading today:** up to three passages on Home, picked from the passages you saved by hand (up to 420 characters) and the cards' source sentences, one per lesson first, each sentence once. The pick is seeded by the date: the same all day, different tomorrow. Each links back to its place on the page. |
 
 ### R6 Gemini and privacy
 
 | ID | Requirement |
 |---|---|
-| R6.1 | The default writer is **ask**: cards are made on device, and Home shows "Sharper questions with Gemini? … the page text is sent to Google" with **Use Gemini** or **Keep on this Mac**. Nothing is sent before you choose Gemini. The choice can be changed under *Review settings → Cards written by*. |
+| R6.1 | The default writer is **ask**: cards are picked from the page on device, and Home shows "Sharper questions with an AI?" with **Use Gemini** (the page text is sent to Google), **Apple Intelligence** (stays on this Mac; shown only when available) or **Keep as is**. Nothing is sent before you choose Gemini. The choice can be changed under *Review settings → Cards written by*. |
 | R6.2 | Card writing sends the lesson's title and text (first 24,000 characters). Grading sends only what R3.3 lists. Both use the key from `GEMINI_API_KEY` or the Keychain, sent only in the `x-goog-api-key` header and never logged (parent PRD F6.1). |
 | R6.3 | Busy responses (429, 503) are retried after 2 s and then 6 s; other failures leave the on-device cards and show a short note on Home. |
 | R6.4 | Lessons are stored only in `~/Library/Application Support/HoverRead/review/lessons.json` (ISO dates, atomic writes). Delete a lesson from its tile. |
+
+### R7 Lessons from links
+
+| ID | Requirement |
+|---|---|
+| R7.1 | Menu → **Make a lesson from a link…** (prefilled from the clipboard when it holds a URL), `POST /v1/lessons {"url"}`, or `hoverread://lesson?url=`. |
+| R7.2 | The page loads in a hidden `WKWebView` with a non-persistent data store (no cookies, logins or history), waits 1.5 s after load for script-rendered articles, and runs `DOMTree.script`, which turns the DOM into the same role tree Safari's Accessibility API gives (landmarks, headings, lists, tables, inline elements). `ArticleExtractor` then keeps the article exactly as ⌃⌥W would. Pages behind a login give only what a signed-out visitor sees. |
+
+### R8 Obsidian and the knowledge graph
+
+| ID | Requirement |
+|---|---|
+| R8.1 | Menu → **Obsidian → Sync lessons to an Obsidian vault…** picks the vault. Notes go to `HoverRead/` (one per lesson) and `HoverRead/Concepts/`. Sync runs 2 s after lessons change, and on demand. |
+| R8.2 | A lesson note has YAML front matter (`hoverread: managed`, title, source, app, created, next_review, reviews, last_score, remembered_days, tags), a summary callout, the source link, concept links, key points, and each card as a folded `> [!question]-` callout with its answer and an *in context* link. |
+| R8.3 | Everything from `## My notes` down is carried over on every sync. A file without `hoverread: managed` in its front matter is never overwritten. |
+| R8.4 | **Build knowledge graph with Gemini** sends each lesson's title, summary and key terms (never the page text) plus the existing concept names, and gets back concepts with a one-line description, the lessons they appear in and typed links to other concepts ("contrasts with", "part of"). The answer is checked: duplicate names merged, unknown lessons and dangling or self links dropped, empty concepts removed. It is stored in `review/graph.json`; concept notes list the lessons and related concepts as `[[wiki links]]`, and lesson notes link their concepts, so Obsidian's graph view shows the web. |
 
 ## 5. Non-functional requirements
 
