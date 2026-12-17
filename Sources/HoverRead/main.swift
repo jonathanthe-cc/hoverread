@@ -8,6 +8,46 @@ if let i = CommandLine.arguments.firstIndex(of: "--render-review"), CommandLine.
     exit(0)
 }
 
+// `HoverRead --render-notes <dir>`: draws the notes window and the Ask Gemini panel to PNGs.
+if let i = CommandLine.arguments.firstIndex(of: "--render-notes"), CommandLine.arguments.count > i + 1 {
+    _ = NSApplication.shared
+    MainActor.assumeIsolated {
+        let dir = URL(fileURLWithPath: CommandLine.arguments[i + 1])
+        NotesSnapshots.render(to: dir)
+        AskSnapshots.render(to: dir)
+    }
+    exit(0)
+}
+
+// `HoverRead --ask-gemini <passage.txt> [question]`: streams an Ask Gemini answer to the terminal.
+if let i = CommandLine.arguments.firstIndex(of: "--ask-gemini"), CommandLine.arguments.count > i + 1 {
+    let passage = (try? String(contentsOfFile: CommandLine.arguments[i + 1], encoding: .utf8)) ?? ""
+    let question = CommandLine.arguments.count > i + 2 ? CommandLine.arguments[i + 2] : GeminiAsk.QuickPrompt.explain.question(language: "English")
+    let semaphore = DispatchSemaphore(value: 0)
+    Task.detached {
+        let start = Date()
+        var first: TimeInterval?
+        var chunks = 0
+        do {
+            for try await event in GeminiClient.stream(GeminiAsk.request(passage: passage, source: "Terminal", history: [], question: question, model: GeminiClient.model)) {
+                switch event {
+                case .text(let t):
+                    if first == nil { first = Date().timeIntervalSince(start) }
+                    chunks += 1
+                    print(t, terminator: "")
+                    fflush(stdout)
+                case .stopped(let r): print("\n[stopped: \(GeminiAsk.describe(stop: r))]")
+                case .error(let m): print("\n[error: \(m)]")
+                }
+            }
+            print(String(format: "\n\n%@: %d chunks, first text after %.2fs, done in %.2fs", GeminiClient.model, chunks, first ?? -1, Date().timeIntervalSince(start)))
+        } catch { print("FAIL: \(AskPanel.explain(error))") }
+        semaphore.signal()
+    }
+    semaphore.wait()
+    exit(0)
+}
+
 // `HoverRead --review-gemini <page.txt>`: asks Gemini for cards for a page and grades a sample answer.
 if let i = CommandLine.arguments.firstIndex(of: "--review-gemini"), CommandLine.arguments.count > i + 1 {
     let text = (try? String(contentsOfFile: CommandLine.arguments[i + 1], encoding: .utf8)) ?? ""
@@ -55,10 +95,13 @@ if let i = CommandLine.arguments.firstIndex(of: "--review-apple"), CommandLine.a
     exit(0)
 }
 
-// `HoverRead --render-transcript <dir>`: draws the transcript mini player to PNGs.
+// `HoverRead --render-transcript <dir> [book.pdf unit]`: draws the transcript mini player to PNGs;
+// with a PDF, mid-way through that chapter, with the contents sidebar.
 if let i = CommandLine.arguments.firstIndex(of: "--render-transcript"), CommandLine.arguments.count > i + 1 {
     _ = NSApplication.shared
-    MainActor.assumeIsolated { TranscriptPlayer.renderSnapshots(to: URL(fileURLWithPath: CommandLine.arguments[i + 1])) }
+    let args = CommandLine.arguments
+    let book = args.count > i + 3 ? PDFBook.open(URL(fileURLWithPath: args[i + 2])).map { BookPosition(book: $0, unit: Int(args[i + 3]) ?? 0, wholeUnit: true) } : nil
+    MainActor.assumeIsolated { TranscriptPlayer.renderSnapshots(to: URL(fileURLWithPath: args[i + 1]), book: book) }
     exit(0)
 }
 
@@ -266,6 +309,23 @@ if let i = CommandLine.arguments.firstIndex(of: "--read-article"), CommandLine.a
     }
     out = reader.debugNote + "\n" + out
     try? out.write(toFile: CommandLine.arguments[i + 2], atomically: true, encoding: .utf8)
+    exit(0)
+}
+
+// Developer aid: `--chapters <file.pdf> [unit]` prints the chapters ⌃⌥C reads (and their sections),
+// or with a unit number, the text read for that chapter.
+if let i = CommandLine.arguments.firstIndex(of: "--chapters"), CommandLine.arguments.count > i + 1 {
+    guard let book = PDFBook.open(URL(fileURLWithPath: CommandLine.arguments[i + 1])) else { print("no chapters"); exit(1) }
+    if CommandLine.arguments.count > i + 2, let u = Int(CommandLine.arguments[i + 2]) {
+        print(book.text(ofUnit: u))
+    } else {
+        print("\(book.units.count) \(book.unitName.lowercased())s, \(book.pageCount) pages")
+        for (u, entry) in book.units.enumerated() {
+            let e = book.entries[entry]
+            print(String(format: "%3d  p%-4d %@%@", u, e.page + 1, String(repeating: "  ", count: e.level), e.title))
+            for s in book.sections(ofUnit: u) { print("           \(String(repeating: "  ", count: book.entries[s].level))· \(book.entries[s].title)") }
+        }
+    }
     exit(0)
 }
 

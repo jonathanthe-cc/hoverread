@@ -42,6 +42,8 @@ final class SelectionMonitor {
         hotKeys = [
             HotKey(keyCode: kVK_ANSI_R, modifiers: cmdKey | optionKey) { [weak self] in self?.readForHotkey() },
             HotKey(keyCode: kVK_ANSI_A, modifiers: controlKey | optionKey) { [weak self] in self?.readPage() },
+            // ⌃⌥C: the PDF chapter (or section) under the pointer.
+            HotKey(keyCode: kVK_ANSI_C, modifiers: controlKey | optionKey) { [weak self] in self?.readPage(chapter: true) },
             // ⌃⌥W: the whole article of the front web page, without selecting (and highlighting) the page.
             HotKey(keyCode: kVK_ANSI_W, modifiers: controlKey | optionKey) { [weak self] in self?.readArticle() },
             // ⌃⌥S: smart skim of the front page.
@@ -89,13 +91,14 @@ final class SelectionMonitor {
 
     /// ⌃⌥A: the page under the pointer (PDFs), the section under the pointer (web pages),
     /// or the visible text of the document. Runs off the main thread: copying a page's tree can take a second.
-    func readPage() {
+    /// With `chapter` (⌃⌥C), the whole PDF chapter holding that page.
+    func readPage(chapter: Bool = false) {
         guard AXIsProcessTrusted() else { return }
         dwellWork?.cancel()
         let point = Self.pointerAX()
         let reader = reader
         DispatchQueue.global(qos: .userInitiated).async {
-            let outcome = reader.readPage(at: point)
+            let outcome = reader.readPage(at: point, chapter: chapter)
             DispatchQueue.main.async { [weak self] in
                 if case .selection(let sel) = outcome { self?.onSelection?(sel, .page) }
             }

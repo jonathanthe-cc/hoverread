@@ -9,7 +9,7 @@ public enum FilterMode: String, CaseIterable, Sendable {
     case off
 }
 
-/// Turns raw selected text into clean, speakable text (PRD §5.4).
+/// Turns raw selected text into clean, speakable text.
 ///
 /// Pipeline: normalize → remove markup → per line: drop rule/separator lines, strip list
 /// and heading markers, split table cells → keep only letters and digits (plus pause
