@@ -46,6 +46,64 @@ enum GeminiClient {
         return key
     }
 
+    /// Where the key came from, for Settings: the environment wins over the Keychain.
+    static var keyFromEnvironment: Bool {
+        !(ProcessInfo.processInfo.environment["GEMINI_API_KEY"] ?? "").isEmpty
+    }
+
+    /// Stores the key in the Keychain item `GEMINI_API_KEY` (replacing any there). Nil or empty removes it.
+    @discardableResult
+    static func saveKey(_ key: String?) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let match: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "GEMINI_API_KEY"]
+        SecItemDelete(match as CFDictionary)
+        cachedKey = nil
+        guard let key = key?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else { return true }
+        var add = match
+        add[kSecAttrAccount as String] = NSUserName()
+        add[kSecValueData as String] = Data(key.utf8)
+        add[kSecAttrLabel as String] = "GEMINI_API_KEY (HoverRead)"
+        guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess else { return false }
+        cachedKey = key
+        return true
+    }
+
+    /// Streams the answer for `body` (a `GeminiAsk.request`), yielding text as it arrives.
+    /// Throws `GeminiError` for HTTP and stream errors, `URLError` when offline.
+    static func stream(_ body: Data) -> AsyncThrowingStream<GeminiAsk.StreamEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    guard let key = apiKey() else { throw GeminiError.noKey }
+                    var request = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):streamGenerateContent?alt=sse")!)
+                    request.httpMethod = "POST"
+                    request.timeoutInterval = 60
+                    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+                    request.httpBody = body
+                    let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                    guard let http = response as? HTTPURLResponse else { throw GeminiError.unreadable }
+                    guard http.statusCode == 200 else {
+                        var data = Data()
+                        for try await b in bytes { data.append(b); if data.count > 64_000 { break } }
+                        let message = ((try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? [String: Any])?["message"] as? String
+                        throw GeminiError.http(http.statusCode, message ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode))
+                    }
+                    for try await line in bytes.lines {
+                        for event in GeminiAsk.parse(sseLine: line) ?? [] {
+                            if case .error(let message) = event { throw GeminiError.http(http.statusCode, message) }
+                            continuation.yield(event)
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
     /// Retries twice when Gemini is busy (429/503), waiting 2 s and then 6 s.
     static func generate(_ body: Data) async throws -> Data {
         var attempt = 0

@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HoverRead features</title>
+<meta name="claude:search" content="HoverRead feature handbook: reading aloud, review, Obsidian, local API">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400&display=swap">
+<style>
+/* Handbook look for the pdfparsers study pages: serif text, green ink, figures with captions.
+   Shared by the benchmark plan and the Docling study; keep it identical in both. */
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0f1a15);--paper:light-dark(#f6f9f6,#14231c);--ink:light-dark(#1d2b24,#e4ece6);--soft:light-dark(#4f6158,#a8b8ae);
+--g:light-dark(#2e6b4f,#7cc4a0);--g2:light-dark(#1f4d38,#a9dcc2);--gpale:light-dark(#e8f2ec,#1a3327);--gmid:light-dark(#b9d8c7,#2f5a46);
+--line:light-dark(#d7e3dc,#2a3f34);--warn:light-dark(#9a5b00,#f0b45a);--warnpale:light-dark(#fbf3e4,#2e2513);--code:light-dark(#f3f6f4,#16241d)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.7 "Source Serif 4",Georgia,"Times New Roman",serif;overflow-x:clip;font-optical-sizing:auto}
+.band{padding-block:clamp(30px,4vw,64px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1060px;margin:0 auto}
+h1,h2,h3{font-family:"Source Serif 4",Georgia,serif;font-weight:600;line-height:1.15;margin:0;color:var(--g2)}
+h1{font-size:clamp(34px,5vw,50px);line-height:1.08;letter-spacing:-.01em}
+h2{font-size:clamp(25px,3vw,33px);margin-bottom:18px;max-width:30ch}
+h3{font-size:21px;margin:30px 0 10px}
+p{margin:0 0 16px;max-width:68ch}
+a{color:var(--g);text-decoration-color:var(--gmid);text-underline-offset:3px}
+a:hover{text-decoration-color:var(--g)}
+b,strong{font-weight:600}
+code{font:15px/1.5 "JetBrains Mono",ui-monospace,monospace;background:var(--code);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+pre{overflow-x:auto;background:var(--code);border:1px solid var(--line);border-left:3px solid var(--g);border-radius:6px;padding:14px 16px;margin:0 0 18px}
+pre code{background:none;padding:0;font-size:14px}
+/* Title area: a handbook cover in green */
+header.top{background:var(--g2);color:#f3f8f5}
+header.top h1{color:#fff}
+header.top .lede{font-size:clamp(18px,1.7vw,21px);max-width:60ch;margin-top:16px;color:#e3efe8}
+.meta{font:500 14px/1.5 Inter,system-ui,sans-serif;margin-top:12px;color:#bcd6c8}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-top:28px}
+.fig{background:var(--bg);color:var(--ink);border-radius:8px;padding:14px 16px}
+.fig b{display:block;font:600 clamp(28px,3vw,36px)/1.1 "Source Serif 4",Georgia,serif;color:var(--g2)}
+.fig span{font:14px/1.4 Inter,system-ui,sans-serif;color:var(--soft)}
+.fig.hot b{color:var(--warn)}
+/* Contents row */
+nav.toc{border-bottom:1px solid var(--line);background:var(--bg)}
+nav.toc .scroll{display:flex;gap:6px;padding:10px max(5vw,16px);overflow-x:auto}
+nav.toc a{flex:none;text-decoration:none;color:var(--ink);font:500 14px/1 Inter,system-ui,sans-serif;padding:11px 13px;border-radius:999px;border:1px solid var(--line);min-height:40px}
+nav.toc a:hover,nav.toc a:focus-visible{border-color:var(--g);color:var(--g);outline:none}
+@media(min-width:900px){nav.toc{position:sticky;top:0;z-index:5}}
+section.band+section.band{border-top:1px solid var(--line)}
+section.alt{background:var(--paper)}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:32px}
+/* Tables: ruled like a printed handbook */
+.tbl{overflow-x:auto;margin:8px 0 22px}
+table{border-collapse:collapse;width:100%;font:15px/1.5 Inter,system-ui,sans-serif}
+th,td{text-align:left;vertical-align:top;padding:10px 12px;border-bottom:1px solid var(--line)}
+th{font-weight:600;font-size:13.5px;color:var(--g2);border-bottom:2px solid var(--g);background:var(--gpale)}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+tr.sum td{font-weight:600;border-top:2px solid var(--g)}
+/* Figures: every diagram sits in a frame with a caption underneath */
+figure{margin:12px 0 28px;padding:20px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+section.alt figure{background:var(--bg)}
+figcaption{font:14px/1.5 Inter,system-ui,sans-serif;color:var(--soft);margin-top:14px;max-width:80ch}
+figcaption b{color:var(--g2)}
+/* Flow: a vertical sequence of numbered steps joined by a line */
+.flow{display:grid;gap:0;margin:12px 0 24px;counter-reset:s;max-width:820px}
+.flow div{position:relative;padding:4px 0 18px 52px;counter-increment:s}
+.flow div::before{content:counter(s);position:absolute;left:0;top:2px;display:grid;place-items:center;width:34px;height:34px;border-radius:50%;background:var(--g);color:#fff;font:600 15px Inter,sans-serif}
+.flow div::after{content:"";position:absolute;left:16px;top:38px;bottom:0;width:2px;background:var(--gmid)}
+.flow div:last-child::after{display:none}
+.flow b{display:block;font-size:19px;color:var(--g2)}
+.flow small{display:block;font-size:16.5px;color:var(--ink);line-height:1.6;max-width:66ch}
+/* Bars: shares of a total as HTML rows */
+.bars{display:grid;gap:10px;margin:8px 0 18px;font:15px/1.4 Inter,system-ui,sans-serif}
+.bar{display:grid;grid-template-columns:minmax(0,13em) minmax(0,1fr) 4em;gap:12px;align-items:center}
+.bar i{display:block;height:16px;border-radius:3px;background:var(--g)}
+.bar i.hot{background:var(--warn)}
+.bar em{font-style:normal;text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+/* Stacked rows: one row per item, coloured parts with a key */
+.stackrow{display:grid;grid-template-columns:minmax(0,7.5em) minmax(0,1fr);gap:12px;align-items:center;margin:6px 0;font:14px/1.3 Inter,system-ui,sans-serif}
+.stackrow .parts{display:flex;height:30px;border-radius:4px;overflow:hidden}
+.stackrow .parts span{display:grid;place-items:center;color:#fff;font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden}
+.key{display:flex;flex-wrap:wrap;gap:6px 18px;font:14px/1.4 Inter,system-ui,sans-serif;margin:4px 0 12px;padding:0;list-style:none}
+.key li{display:flex;align-items:center;gap:7px}.key i{width:14px;height:14px;border-radius:3px;display:inline-block}
+.c1{background:#1f4d38}.c2{background:#3f8a63}.c3{background:#b07a1e}.c4{background:#6aa98a}
+/* Status cells for a matrix */
+td.st{border-left:4px solid transparent}
+td.ok{border-left-color:var(--g2);background:var(--gpale)}
+td.fd{border-left-color:var(--g)}
+td.ck{border-left-color:var(--gmid)}
+td.no{border-left-color:var(--warn);background:var(--warnpale);color:var(--warn)}
+.tag{display:inline-block;font:600 12px/1 Inter,sans-serif;padding:4px 7px;border-radius:999px;margin-top:6px;border:1px solid var(--line);color:var(--g2);background:var(--bg)}
+td.no .tag{color:var(--warn)}
+/* Boxes and arrows drawn in HTML */
+.diagram{display:grid;gap:14px;font:15px/1.45 Inter,system-ui,sans-serif}
+.drow{display:grid;grid-template-columns:minmax(0,1fr) 46px minmax(0,1fr) 46px minmax(0,1fr);align-items:stretch;gap:0}
+.box{border:1.5px solid var(--g);border-radius:8px;padding:10px 12px;background:var(--bg)}
+.box b{display:block;color:var(--g2);font-size:15px}.box small{color:var(--soft);font-size:13.5px}
+.box.soft{border-style:dashed;border-color:var(--gmid)}
+.box.warn{border-color:var(--warn)}
+.arrow{display:grid;place-items:center;color:var(--g);font:600 22px/1 Inter,sans-serif}
+.grade{display:inline-grid;place-items:center;width:30px;height:30px;border-radius:50%;background:var(--g);color:#fff;font:700 15px Inter,sans-serif;margin-right:8px;vertical-align:middle}
+@media(max-width:700px){.drow{grid-template-columns:1fr}.arrow{transform:rotate(90deg);height:30px}}
+/* Notes */
+.note{border-left:4px solid var(--g);background:var(--gpale);padding:14px 18px;border-radius:0 8px 8px 0;margin:14px 0 20px;max-width:76ch;font-size:17px}
+.note b:first-child{color:var(--g2)}
+.note.warn{border-left-color:var(--warn);background:var(--warnpale)}
+.note.warn b:first-child{color:var(--warn)}
+section.alt .note{background:var(--bg)}
+/* Glossary */
+dl{display:grid;grid-template-columns:minmax(0,12em) minmax(0,1fr);gap:10px 22px;margin:8px 0}
+dt{font-weight:600;color:var(--g2)}dd{margin:0}
+@media(max-width:600px){dl{grid-template-columns:1fr}dd{margin-bottom:10px}}
+.copy{float:right;font:500 13px Inter,sans-serif;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:6px;padding:8px 12px;min-height:36px;cursor:pointer;margin:0 0 6px 8px}
+.copy:focus-visible{outline:2px solid var(--g)}
+footer{font:15px/1.6 Inter,system-ui,sans-serif;color:var(--soft)}
+@media(max-width:600px){body{font-size:17px}table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--soft)}.stack td:empty{display:none}td.st{border-left-width:4px;padding-left:8px}.bar{grid-template-columns:minmax(0,8em) minmax(0,1fr) 3.5em}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+/* Tabs without script: input + label + .panel repeated inside .tabs; the first input is checked */
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 24px}
+.tabs>input{position:absolute;opacity:0;width:1px;height:1px}
+.tabs>label{order:0;cursor:pointer;font:600 14px/1 Inter,system-ui,sans-serif;padding:12px 14px;border:1px solid var(--line);border-radius:8px 8px 0 0;background:var(--paper);color:var(--ink);min-height:42px}
+.tabs>label:hover{color:var(--g)}
+.tabs>input:focus-visible+label{outline:2px solid var(--g);outline-offset:2px}
+.tabs>input:checked+label{background:var(--g2);border-color:var(--g2);color:#fff}
+.tabs>.panel{order:1;width:100%;display:none;border:1px solid var(--line);border-top:3px solid var(--g2);border-radius:0 8px 8px 8px;padding:20px clamp(14px,2.5vw,26px);background:var(--bg)}
+.tabs>input:checked+label+.panel{display:block}
+.panel h3:first-child{margin-top:0}
+.formula{font:16px/1.6 "JetBrains Mono",ui-monospace,monospace;background:var(--gpale);border-radius:6px;padding:10px 14px;margin:8px 0 16px;overflow-x:auto;white-space:nowrap}
+.verdict{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:8px 0}
+.verdict div{border-radius:8px;padding:12px 14px;color:#fff;font:14px/1.45 Inter,sans-serif}.verdict b{display:block;font-size:17px}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+<style>
+/* Print: A4 pages in a light theme, compact sizes, no navigation or copy buttons. */
+@page{size:A4;margin:9mm 12mm}
+@media print{
+  :root{color-scheme:light}
+  html{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  nav.toc,.copy{display:none!important}
+  body{font-size:9.5pt;line-height:1.42}
+  .band{padding:12px 0!important}
+  header.top.band{padding:16px 18px!important;border-radius:6px}
+  h1{font-size:21pt}
+  h2{font-size:13pt;margin-bottom:5px;max-width:none}
+  h3{font-size:11pt;margin:8px 0 3px}
+  p{margin:0 0 6px;max-width:none}
+  header.top .lede{font-size:10.5pt;max-width:none;margin-top:8px}
+  .meta{font-size:7.5pt;margin-top:6px}
+  .figs{grid-template-columns:repeat(4,1fr);gap:8px;margin-top:10px}
+  .fig{padding:6px 10px}.fig b{font-size:14pt}.fig span{font-size:7.5pt;line-height:1.3}
+  code{font-size:8pt}pre{padding:6px 10px;margin:0 0 6px}pre code{font-size:7.5pt}
+  .tbl{margin:4px 0 8px}
+  table{font-size:8.5pt;line-height:1.35}
+  th,td{padding:3px 7px}th{font-size:8pt}
+  .tag{font-size:6.5pt;padding:2px 5px;margin-top:2px}
+  figure{margin:6px 0 10px;padding:9px}
+  figcaption{font-size:7.5pt;line-height:1.4;margin-top:6px;max-width:none}
+  .diagram{gap:7px;font-size:8.5pt}
+  .drow{grid-template-columns:minmax(0,1fr) 22px minmax(0,1fr) 22px minmax(0,1fr)!important}
+  .arrow{transform:none!important;height:auto!important;font-size:13pt}
+  .box{padding:5px 8px}.box b{font-size:8.5pt}.box small{font-size:7.5pt;line-height:1.3;display:block}
+  .flow{margin:4px 0 8px}
+  .flow div{padding:1px 0 7px 30px}
+  .flow div::before{width:20px;height:20px;font-size:9pt;top:1px}
+  .flow div::after{left:9px;top:23px}
+  .flow b{font-size:10pt}.flow small{font-size:9pt;line-height:1.4;max-width:none}
+  .bars{gap:3px;font-size:8pt;margin:2px 0 4px}
+  .bar{grid-template-columns:15em 1fr 3em;gap:8px}.bar i{height:9px}
+  .cols{gap:16px}
+  .note{font-size:9pt;padding:6px 10px;margin:6px 0;max-width:none}
+  dl{gap:3px 12px;font-size:8.5pt;grid-template-columns:8.5em 1fr 8.5em 1fr}
+  footer{font-size:7.5pt}
+  section.band+section.band{border-top:1px solid var(--line)}
+  figure,.note,.flow>div,tr,.box,.cols>div{break-inside:avoid}
+  h2,h3{break-after:avoid}
+  a{text-decoration:none}
+}
+</style>
+</head>
+<body>
+<header class="top band"><div class="wrap">
+  <h1>HoverRead reads any text on your Mac aloud, and turns what you read into lessons you actually review</h1>
+  <p class="lede">HoverRead is a menu bar app for macOS that speaks highlighted text from any app with a voice model that runs on your Mac, and that keeps what you listened to as flashcard lessons, scheduled so that each one returns shortly before you would forget it. Everything works without the network except two features you switch on yourself: Gemini, which can write better cards and link your lessons into a concept graph, and lessons made from a web link.</p>
+  <p class="meta">Written 2026-12-16 · HoverRead v0.2 (commit dcf2884) · built from the README, the two PRDs and measurements on an M2 with 8 GB</p>
+  <div class="figs">
+    <div class="fig"><b>5 · 107</b><span>languages and voices, all on device</span></div>
+    <div class="fig"><b>3, 11, 35, 101</b><span>days between good reviews</span></div>
+    <div class="fig"><b>≈ 10×</b><span>faster than real time when saving audio</span></div>
+    <div class="fig hot"><b>2</b><span>features that use the network, both opt-in</span></div>
+  </div>
+</div></header>
+
+<nav class="toc" aria-label="Sections"><div class="scroll">
+  <a href="#reading">Reading</a><a href="#listening">Listening</a><a href="#review">Review</a><a href="#obsidian">Obsidian</a><a href="#automation">Automation</a><a href="#privacy">Privacy</a><a href="#planned">Planned</a><a href="#terms">Terms</a>
+</div></nav>
+
+<main>
+<section class="band" id="reading"><div class="wrap">
+  <h2>Highlight text in any app, and HoverRead speaks it with a voice that runs on your Mac</h2>
+  <p>When you highlight text, or rest the pointer on a highlight, a small bar appears beside it with a Speak button, a voice switcher, a button that saves the passage for review, and a preview of exactly what will be spoken. HoverRead finds the selection through the macOS Accessibility API, which lets one app read the text of another; if you have not granted that permission, it works in <em>clipboard mode</em> instead, in which you copy text and press ⌥⌘R. The keys below work everywhere, so most reading needs no mouse at all.</p>
+  <div class="tbl"><table class="stack"><thead><tr><th>Key</th><th>What it does</th></tr></thead><tbody>
+    <tr><td><b>⌥⌘R</b></td><td>Reads the selection now, falling back to copying it in apps that hide their text; without the permission it reads the clipboard.</td></tr>
+    <tr><td><b>⌃⌥A</b></td><td>Reads the page under the pointer in a PDF, or the section under the pointer on a web page.</td></tr>
+    <tr><td><b>⌃⌥W</b></td><td>Reads the whole article of the front web page without selecting anything.</td></tr>
+    <tr><td><b>⌃⌥[ and ⌃⌥]</b></td><td>While listening, jump to the previous or the next section.</td></tr>
+    <tr><td><b>Esc</b></td><td>Stops speaking.</td></tr>
+  </tbody></table></div>
+  <p>Before anything is spoken, the text passes through several steps, shown in Figure 1. On a web page, the article extractor uses the page's accessibility tree, that is, the structure of landmarks, headings and lists the browser reports, to keep the article and drop navigation, sidebars, advertisements, comments and cookie banners; the bar then says what it left out. The reading plan divides the text into headings, paragraphs, list items and table rows, each followed by its own pause, so that a long article sounds structured rather than flat, and the smart filter removes table pipes, markup and stray symbols that a voice would otherwise read aloud.</p>
+  <figure><div class="diagram">
+    <div class="drow"><div class="box"><b>Selection</b><small>highlight, section, PDF page or article</small></div><div class="arrow">→</div><div class="box"><b>Article extractor</b><small>keeps the article, skips page furniture</small></div><div class="arrow">→</div><div class="box"><b>Reading plan</b><small>headings, paragraphs, lists, tables, pauses</small></div></div>
+    <div class="drow"><div class="box"><b>Smart filter and repair</b><small>no pipes or markup; glued words split</small></div><div class="arrow">→</div><div class="box"><b>Phonon voice</b><small>synthesized on the Mac, sentence groups</small></div><div class="arrow">→</div><div class="box"><b>Audio and marker</b><small>sentence highlighted where it came from</small></div></div>
+  </div><figcaption><b>Figure 1.</b> The path from a selection to speech. Every step runs on the Mac; if the voice model is missing, the system voice is used instead and the menu says so.</figcaption></figure>
+  <div class="cols">
+    <div><h3>Voices and delivery</h3><p>The Phonon 40m multilingual model speaks English, French, German, Spanish and Portuguese, and the language is detected from the text, so each language keeps its own chosen voice among the 107 available. Delivery can be steady, natural or expressive, and speed has four steps.</p></div>
+    <div><h3>Tables and the reading marker</h3><p>A table is announced with its columns, and each row is read against its headers, as in "Ana: age 31, city Lisbon". Meanwhile a highlighter marks the sentence being read in the app it came from and scrolls web pages along with it.</p></div>
+  </div>
+</div></section>
+
+<section class="band alt" id="listening"><div class="wrap">
+  <h2>While you listen, you can move between sections, change speed, and keep the reading as an audio file</h2>
+  <p>A long article is easier to follow when you can skip a section you already know or go back to one you missed, and for this reason the bar shows previous and next buttons while HoverRead is speaking, with the same actions on ⌃⌥[ and ⌃⌥]. A section is the text under a heading or, when the text has no headings, a paragraph. Pressing back once returns to the start of the current section, whereas pressing it again within five seconds goes to the section before, as a music player does with tracks. The slower and faster buttons beside them change the speed at once, continuing from the sentence group being played instead of starting over.</p>
+  <div class="flow">
+    <div><b>Choose the reading</b><small>Menu → Save last reading as audio… takes the text you last read, and you choose where to save it.</small></div>
+    <div><b>Synthesize the whole text</b><small>HoverRead speaks it silently with your current voice, delivery, speed and pauses, showing progress as a percentage in the menu bar; you can stop it from the menu.</small></div>
+    <div><b>Write the file</b><small>The result is a mono AAC .m4a file at 64 kbit/s; in a test, 45 seconds of speech took 4.2 seconds to make.</small></div>
+  </div>
+</div></section>
+
+<section class="band" id="review"><div class="wrap">
+  <h2>What you listen to becomes a lesson that returns just before you would forget it</h2>
+  <p>Reading something once is rarely enough to remember it, so HoverRead turns the articles you listen to into lessons. An article becomes a lesson once you have heard half of it or ninety seconds of it, and a passage becomes one when you press the cards button in the bar. Each lesson holds three fill-in-the-blank cards, three multiple-choice cards, one card that asks you to explain the main idea in your own words, and a short summary. A blank answer is accepted despite case, accents, a plural or a small typing error, whereas numbers must be exact.</p>
+  <p>The timing of reviews follows FSRS, the scheduler that Anki uses. FSRS keeps two numbers for each lesson: its <em>stability</em>, the number of days after which you would still recall it nine times in ten, and its <em>difficulty</em>. Each review changes both, and the next review is set for the day on which recall is expected to fall to 90 percent. As Figure 2 shows, the waits therefore grow quickly for lessons you know, stay short for lessons you find hard, and shrink to two days at most after you forget one.</p>
+  <figure><div class="bars">
+    <div class="bar"><span>First review after saving</span><i style="width:1%"></i><em>1</em></div>
+    <div class="bar"><span>After good 1</span><i style="width:1.1%"></i><em>3</em></div>
+    <div class="bar"><span>After good 2</span><i style="width:4.1%"></i><em>11</em></div>
+    <div class="bar"><span>After good 3</span><i style="width:13%"></i><em>35</em></div>
+    <div class="bar"><span>After good 4</span><i style="width:38%"></i><em>101</em></div>
+    <div class="bar"><span>After good 5</span><i style="width:100%"></i><em>269</em></div>
+    <div class="bar"><span>5th hard review in a row</span><i class="hot" style="width:4.8%"></i><em>13</em></div>
+  </div><figcaption><b>Figure 2.</b> Days until the next review when every review goes well (scale from 0 to 269 days), and, in amber, the wait after five hard reviews in a row, which grows only from 3 to 5, 7, 10 and 13 days. Computed from the FSRS-5 default weights in HoverRead's code; no wait is longer than 365 days.</figcaption></figure>
+  <p>A reminder card with a soft two-note chime appears when lessons are due, but only during the day, at most once every three hours, and only while you are using the Mac. The review window then shows each card as a white card that turns over to reveal the answer, the sentence it came from, and a link that opens the page scrolled to that sentence and highlighted.</p>
+  <p>Cards can be written in three ways, compared in Figure 3. By default HoverRead chooses them from the page's own sentences, which is private and immediate. You may instead choose Gemini, which writes the best questions but receives the page text, or Apple Intelligence, which stays on the Mac but, in testing, sometimes marked a wrong option as correct.</p>
+  <figure><div class="tbl" style="margin:0"><table class="stack"><thead><tr><th>Card writer</th><th>Privacy</th><th>Quality and speed</th></tr></thead><tbody>
+    <tr><td><b>Sentence picker</b> (default)</td><td class="st ok">Nothing leaves the Mac<br><span class="tag">private</span></td><td class="st fd">Questions taken from the page's own sentences, made at once<br><span class="tag">good</span></td></tr>
+    <tr><td><b>Apple Intelligence</b> (macOS 26+)</td><td class="st ok">Runs on the Mac<br><span class="tag">private</span></td><td class="st ck">About 20 s per lesson; 2 of 3 multiple-choice cards had a wrong answer in one test<br><span class="tag">check answers</span></td></tr>
+    <tr><td><b>Gemini</b></td><td class="st no">Title and page text are sent to Google<br><span class="tag">opt-in</span></td><td class="st ok">Best questions; also grades own-words answers<br><span class="tag">best</span></td></tr>
+  </tbody></table></div><figcaption><b>Figure 3.</b> The three card writers. A shaded green cell marks the strongest point, a green edge a good one, a pale edge something to check before trusting it, and amber a cell where page text leaves the Mac. You choose on the review window's home screen or under Review settings.</figcaption></figure>
+  <p>Two further features support the reviews. The home screen shows a few passages from your reading each day, chosen afresh each morning, and <em>Make a lesson from a link</em> opens a web address out of sight, without cookies or logins, and makes a lesson from its article.</p>
+</div></section>
+
+<section class="band alt" id="obsidian"><div class="wrap">
+  <h2>Lessons become notes in your Obsidian vault, and Gemini can link them into a concept graph</h2>
+  <p>If you keep notes in Obsidian, HoverRead can write each lesson there as an ordinary Markdown note, so that your reading sits beside your own writing. Each note has front matter with the source, dates and review state, a summary, the key points, and every card as a folded question with a link back to its sentence. Anything you write under <em>My notes</em> is kept at every sync, and a file that HoverRead did not create is never overwritten.</p>
+  <p>The knowledge graph goes one step further. When you choose <em>Build knowledge graph with Gemini</em>, HoverRead sends only each lesson's title, summary and key terms, and Gemini returns the concepts they share and how those concepts relate. HoverRead checks the answer, removing duplicate names, links to concepts that do not exist and concepts with no lessons, and then writes one note per concept, so that Obsidian's graph view shows how your reading connects.</p>
+  <figure><div class="diagram">
+    <div class="drow"><div class="box"><b>Lessons</b><small>title, summary, key terms</small></div><div class="arrow">→</div><div class="box soft"><b>Gemini</b><small>opt-in; no page text is sent</small></div><div class="arrow">→</div><div class="box"><b>Checked concept graph</b><small>duplicates and broken links removed</small></div></div>
+    <div class="drow"><div class="box"><b>HoverRead/Lesson.md</b><small>summary, key points, cards, concept links</small></div><div class="arrow">↔</div><div class="box"><b>HoverRead/Concepts/Concept.md</b><small>description, lessons, related concepts</small></div><div class="arrow">+</div><div class="box"><b>## My notes</b><small>your text, kept at every sync</small></div></div>
+  </div><figcaption><b>Figure 4.</b> How the graph is built (top) and what lands in the vault (bottom). Lesson notes and concept notes link to each other with [[wiki links]]; in a test with five lessons, Gemini returned eight concepts.</figcaption></figure>
+</div></section>
+
+<section class="band" id="automation"><div class="wrap">
+  <h2>Shortcuts, Raycast and scripts can control HoverRead through a local API and hoverread:// links</h2>
+  <p>A local API lets other programs on your Mac ask HoverRead to speak, stop, read the front article or make a lesson. It is off until you turn it on under <em>Local API</em> in the menu, it listens only on the address 127.0.0.1, which other computers cannot reach, and every request must carry a secret token that you copy from the same menu. Requests that come from a web page are refused, so a site you visit cannot use your browser to control HoverRead.</p>
+  <div class="tbl"><table class="stack"><thead><tr><th>Request</th><th>Effect</th></tr></thead><tbody>
+    <tr><td><b>GET /v1/status</b></td><td>Whether it is speaking, and the number of lessons and due lessons.</td></tr>
+    <tr><td><b>POST /v1/speak</b></td><td>Reads the text sent as {"text": "…"}.</td></tr>
+    <tr><td><b>POST /v1/stop</b></td><td>Stops speaking.</td></tr>
+    <tr><td><b>POST /v1/read-article</b></td><td>Reads the article in the front browser window, as ⌃⌥W does.</td></tr>
+    <tr><td><b>GET /v1/lessons</b></td><td>Lists lessons with their summaries and due dates.</td></tr>
+    <tr><td><b>POST /v1/lessons</b></td><td>Makes a lesson from {"url": "…"} or from {"text": "…", "title": "…"}.</td></tr>
+  </tbody></table></div>
+  <p>Links that start with hoverread:// do similar work without a token, which suits the Open URL action in Shortcuts: <code>speak?text=…</code>, <code>stop</code>, <code>review</code>, <code>lesson?url=…</code> and <code>read-clipboard</code>.</p>
+  <button class="copy" data-copy="c1">Copy</button><pre><code id="c1">curl -X POST http://127.0.0.1:47823/v1/speak -H "Authorization: Bearer &lt;token&gt;" -d '{"text":"Hello"}'
+open "hoverread://lesson?url=https://example.com/post"</code></pre>
+</div></section>
+
+<section class="band alt" id="privacy"><div class="wrap">
+  <h2>Only two features use the network, and both stay off until you choose them</h2>
+  <p>Speech, card picking, grading by default, scheduling and storage all happen on the Mac, and lessons are kept in a single file in HoverRead's Application Support folder. Figure 5 lists what can leave the Mac and when.</p>
+  <figure><div class="tbl" style="margin:0"><table class="stack"><thead><tr><th>Feature</th><th>What is sent</th><th>When</th></tr></thead><tbody>
+    <tr><td><b>Speech, marker, reviews, Obsidian notes, audio files</b></td><td class="st ok">Nothing<br><span class="tag">on device</span></td><td>Always local</td></tr>
+    <tr><td><b>Gemini card writing</b></td><td class="st no">Lesson title and text<br><span class="tag">to Google</span></td><td>Only after you choose Gemini</td></tr>
+    <tr><td><b>Gemini grading</b></td><td class="st ck">Question, key points and your answer<br><span class="tag">no page text</span></td><td>Only after you choose Gemini</td></tr>
+    <tr><td><b>Knowledge graph</b></td><td class="st ck">Titles, summaries and key terms<br><span class="tag">no page text</span></td><td>Only when you build it</td></tr>
+    <tr><td><b>Lesson from a link</b></td><td class="st fd">A request for the page you named<br><span class="tag">no cookies</span></td><td>Only when you give a link</td></tr>
+  </tbody></table></div><figcaption><b>Figure 5.</b> What leaves the Mac. Shaded green: nothing; green edge: an ordinary page request; pale edge: a short digest without page text; amber: page text. The Gemini key is read from the Keychain and sent only in a request header.</figcaption></figure>
+</div></section>
+
+<section class="band" id="planned"><div class="wrap">
+  <h2>A notes sidebar, Ask Gemini and a settings window are planned but not built</h2>
+  <p>The original plan also included a searchable notes sidebar for passages you save, a button that asks Gemini about a selection, and a settings window with a model manager. None of them exists in v0.2, so for now the Gemini key is stored with the <code>security</code> command and all options live in the menu bar menu.</p>
+  <div class="note warn"><b>Caveat.</b> The new bar buttons, menus, Apple Intelligence inside the running app, the hoverread:// links and clipboard mode were built and their logic tested from the command line, but they have not yet been tried by hand in the running app.</div>
+</div></section>
+
+<section class="band alt" id="terms"><div class="wrap">
+  <h2>Terms used on this page</h2>
+  <dl>
+    <dt>Accessibility API</dt><dd>The macOS interface that lets one app read the text and structure of another, with the user's permission.</dd>
+    <dt>Clipboard mode</dt><dd>How HoverRead works without that permission: it reads text you have copied.</dd>
+    <dt>Phonon</dt><dd>The 40-million-parameter multilingual voice model that HoverRead runs on the Mac.</dd>
+    <dt>Lesson</dt><dd>One article or passage with its cards, summary and review schedule.</dd>
+    <dt>FSRS</dt><dd>Free Spaced Repetition Scheduler, which sets each review for the day recall is expected to fall to 90 percent.</dd>
+    <dt>Stability</dt><dd>The number of days after which a lesson would still be recalled nine times in ten.</dd>
+    <dt>Text fragment link</dt><dd>A web address ending in #:~:text=, which makes the browser scroll to and highlight a sentence.</dd>
+    <dt>Knowledge graph</dt><dd>Concept notes linked to the lessons they appear in and to each other.</dd>
+  </dl>
+</div></section>
+</main>
+
+<footer class="band"><div class="wrap"><p>Sources: the HoverRead <a href="https://github.com/jonathanthe-cc/hoverread">repository</a>, its README, PRD.md and docs/PRD-review.md; interval figures computed from the FSRS-5 code in ReviewModels.swift; timings measured on an M2 Mac with 8 GB. Voice model: <a href="https://huggingface.co/gradium/phonon-40m-multilingual">Phonon 40m multilingual</a> (CC BY-NC 4.0, downloaded separately).</p></div></footer>
+
+<script>{
+for(const b of document.querySelectorAll('.copy')){b.addEventListener('click',async()=>{const t=document.getElementById(b.dataset.copy).textContent;try{await navigator.clipboard.writeText(t);b.textContent='Copied'}catch(e){b.textContent='Select and copy'}setTimeout(()=>{b.textContent='Copy'},1500)})}
+}</script>
+</body>
+</html>

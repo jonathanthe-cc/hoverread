@@ -14,6 +14,8 @@ final class ActionBarModel: ObservableObject {
     @Published var tableStyle: HoverReadCore.TableStyle = .withHeaders
     /// What happened when you saved the selection for review, shown on the cards button for a moment.
     @Published var reviewNote: String?
+    /// What happened when you added the selection to your notes, shown in place of the note button.
+    @Published var noteSaved: String?
     /// A line under the buttons: "Skimming with Apple Intelligence…", or what went wrong.
     @Published var status: String?
     @Published var busy = false
@@ -53,6 +55,10 @@ final class ActionBar {
     var onSpeak: (CapturedSelection) -> Void = { _ in }
     /// Smart skim of the selection.
     var onSkim: (CapturedSelection) -> Void = { _ in }
+    /// Adds the selection to the notes; returns a short note ("Added to Notes").
+    var onAddNote: (CapturedSelection) -> String = { _ in "" }
+    /// Opens Ask Gemini for the selection.
+    var onAsk: (CapturedSelection) -> Void = { _ in }
 
     init(speech: SpeechController) {
         self.speech = speech
@@ -76,6 +82,12 @@ final class ActionBar {
                                  onStop: { [weak self] in self?.speech.stop() },
                                  onSaveForReview: { [weak self] in self?.saveForReview() },
                                  onSkim: { [weak self] in if let sel = self?.model.selection { self?.onSkim(sel) } },
+                                 onAddNote: { [weak self] in self?.addNote() },
+                                 onAsk: { [weak self] in
+                                     guard let self, let sel = self.model.selection else { return }
+                                     self.hide()
+                                     self.onAsk(sel)
+                                 },
                                  onResize: { [weak self] in self?.fitToContent() })
         panel.contentView = FirstClickHostingView(rootView: view)
     }
@@ -87,6 +99,7 @@ final class ActionBar {
         model.selection = selection
         model.showPreview = false
         model.reviewNote = nil
+        model.noteSaved = nil
         model.status = nil
         model.busy = false
         model.tableStyle = speech.voices.tableStyle
@@ -114,6 +127,12 @@ final class ActionBar {
     private func saveForReview() {
         guard let sel = model.selection else { return }
         model.reviewNote = onSaveForReview(sel)
+        DispatchQueue.main.async { self.fitToContent() }
+    }
+
+    private func addNote() {
+        guard let sel = model.selection else { return }
+        model.noteSaved = onAddNote(sel)
         DispatchQueue.main.async { self.fitToContent() }
     }
 
@@ -180,6 +199,8 @@ private struct ActionBarView: View {
     let onStop: () -> Void
     let onSaveForReview: () -> Void
     let onSkim: () -> Void
+    let onAddNote: () -> Void
+    let onAsk: () -> Void
     let onResize: () -> Void
 
     var body: some View {
@@ -204,6 +225,18 @@ private struct ActionBarView: View {
                 Divider().frame(height: 16).padding(.horizontal, 2)
                 VoiceSwitcher(language: model.language, voices: voices, onChange: onVoiceChange)
                 Divider().frame(height: 16).padding(.horizontal, 2)
+                if let saved = model.noteSaved {
+                    Label(saved, systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .transition(.opacity)
+                } else {
+                    BarButton(title: nil, symbol: "note.text.badge.plus",
+                              help: "Add to Note: save this passage to your notes", action: onAddNote)
+                }
+                BarButton(title: nil, symbol: "bubble.left.and.text.bubble.right",
+                          help: "Ask Gemini about this passage (sends it to Google)", action: onAsk)
                 if let note = model.reviewNote {
                     Label(note, systemImage: "checkmark.circle.fill")
                         .font(.system(size: 11, weight: .medium))

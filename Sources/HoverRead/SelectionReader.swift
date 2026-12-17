@@ -26,6 +26,8 @@ struct CapturedSelection {
     var section: String? = nil
     /// Set when this is a smart skim of a page: its passages, summary and counts.
     var skim: Skim.Result? = nil
+    /// Set for a page or chapter of a PDF with chapters: the book and the chapter, for the mini player's contents.
+    var book: BookPosition? = nil
 }
 
 /// Reads the selected text under a screen point through the Accessibility API.
@@ -105,7 +107,7 @@ final class SelectionReader {
         }
         let running = NSRunningApplication(processIdentifier: pid)
         let window = axElement(element, kAXWindowAttribute)
-        return .selection(CapturedSelection(
+        var sel = CapturedSelection(
             text: text,
             bounds: bounds,
             appName: running?.localizedName ?? "pid \(pid)",
@@ -114,7 +116,24 @@ final class SelectionReader {
             windowTitle: window.flatMap { string($0, kAXTitleAttribute) },
             source: .accessibility,
             label: label,
-            locator: locator))
+            locator: locator)
+        sel.url = pageURL(from: element, window: window)
+        return .selection(sel)
+    }
+
+    /// The web page's address when the browser shares it (for notes): the web area's AXURL, else a
+    /// window document that is a web link (Safari).
+    private func pageURL(from element: AXUIElement, window: AXUIElement?) -> String? {
+        if let web = string(element, kAXRoleAttribute) == "AXWebArea" ? element : outermostWebArea(from: element) {
+            var value: CFTypeRef?
+            if AXUIElementCopyAttributeValue(web, kAXURLAttribute as CFString, &value) == .success, let value,
+               CFGetTypeID(value) == CFURLGetTypeID() {
+                let url = value as! CFURL as URL
+                if url.scheme == "http" || url.scheme == "https" { return url.absoluteString }
+            }
+        }
+        if let doc = window.flatMap({ string($0, kAXDocumentAttribute) }), doc.hasPrefix("http") { return doc }
+        return nil
     }
 
     /// Asks Chromium/Electron apps (Chrome, Helium, VS Code, Slack…) to build their accessibility tree.
@@ -135,7 +154,9 @@ final class SelectionReader {
 
     /// The page under the pointer, else the most visible page in the front window (PDFs:
     /// Preview exposes one AXPage per page). Documents without pages give their visible text.
-    func readPage(at point: CGPoint, fallbackPID: pid_t? = nil) -> Outcome {
+    /// With `chapter`, a PDF with chapters (from its outline, or "Chapter 3" headings) gives the
+    /// whole chapter holding that page instead; other documents give what `readPage` gives.
+    func readPage(at point: CGPoint, fallbackPID: pid_t? = nil, chapter: Bool = false) -> Outcome {
         var hit: AXUIElement?
         var pid: pid_t = 0
         if AXUIElementCopyElementAtPosition(systemWide, Float(point.x), Float(point.y), &hit) == .success, let h = hit {
@@ -151,14 +172,14 @@ final class SelectionReader {
 
         // 1. A page element containing the pointer.
         if let h = hit, let page = ancestor(of: h, where: isPage) {
-            return pageOutcome(page, pid: pid)
+            return pageOutcome(page, pid: pid, chapter: chapter)
         }
         // 2. The most visible page in the front window (pointer elsewhere, e.g. over a margin).
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.6)
         let window = axElement(app, kAXFocusedWindowAttribute)
         if let window, let page = mostVisiblePage(in: window) {
-            return pageOutcome(page, pid: pid)
+            return pageOutcome(page, pid: pid, chapter: chapter)
         }
         // 3. A web page: its article, or just the section under the pointer.
         let webFromHit = hit.flatMap { outermostWebArea(from: $0) }
@@ -184,7 +205,7 @@ final class SelectionReader {
         return label.range(of: #"^page \d+"#, options: .regularExpression) != nil
     }
 
-    private func pageOutcome(_ page: AXUIElement, pid: pid_t) -> Outcome {
+    private func pageOutcome(_ page: AXUIElement, pid: pid_t, chapter: Bool = false) -> Outcome {
         var label = "Page"
         var index: Int?
         if let parent = axElement(page, kAXParentAttribute) {
@@ -197,16 +218,29 @@ final class SelectionReader {
         // Preview's AX text for a page can come out in drawing order (words scrambled), while
         // PDFKit's text for the same page is in reading order. Use the file when the window names one.
         var text = ""
+        var position: BookPosition?
         if let index, let window = axElement(page, kAXWindowAttribute),
            let doc = string(window, kAXDocumentAttribute), let url = URL(string: doc), url.isFileURL,
-           url.pathExtension.lowercased() == "pdf",
-           let pdf = PDFDocument(url: url), index < pdf.pageCount,
-           let pageText = pdf.page(at: index)?.string {
-            text = pageText
+           url.pathExtension.lowercased() == "pdf" {
+            if let book = PDFBook.open(url), let unit = book.unit(containingPage: index) {
+                position = BookPosition(book: book, unit: unit)
+                if chapter, case .selection(var sel) = capture(book.text(ofUnit: unit), bounds: nil, element: page, pid: pid,
+                                                               restoreTables: false, label: book.label(ofUnit: unit)) {
+                    sel.book = BookPosition(book: book, unit: unit, wholeUnit: true)
+                    sel.pageTitle = book.title(ofUnit: unit)
+                    return .selection(sel)
+                }
+            }
+            if let pdf = PDFDocument(url: url), index < pdf.pageCount, let pageText = pdf.page(at: index)?.string {
+                text = pageText
+            }
         }
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { text = staticText(in: page) }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .nothing }
-        return capture(text, bounds: frame(page), element: page, pid: pid, restoreTables: false, label: label)
+        guard case .selection(var sel) = capture(text, bounds: frame(page), element: page, pid: pid, restoreTables: false, label: label)
+        else { return .nothing }
+        sel.book = position
+        return .selection(sel)
     }
 
     private func mostVisiblePage(in window: AXUIElement) -> AXUIElement? {

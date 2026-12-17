@@ -19,12 +19,79 @@ final class TranscriptModel: ObservableObject {
     @Published var fontSize: Double {
         didSet { UserDefaults.standard.set(fontSize, forKey: "transcriptFontSize") }
     }
+    /// A PDF's chapters (and the current chapter's sections), when the reading comes from one.
+    @Published var toc: [TocRow] = []
+    @Published var showToc: Bool {
+        didSet { UserDefaults.standard.set(showToc, forKey: "transcriptShowToc") }
+    }
+    /// The book and chapter being read, for the contents sidebar.
+    var book: BookPosition?
+
+    /// One line of the contents: a chapter, or a section of the chapter being read.
+    struct TocRow: Identifiable, Equatable {
+        /// Index of its outline entry.
+        let id: Int
+        let title: String
+        let isSection: Bool
+        let unit: Int
+        /// The chapter being read (or holding the page being read).
+        let isCurrentUnit: Bool
+        /// Where it starts in the transcript, when the transcript holds it.
+        let segment: Int?
+    }
 
     static let fontSizes: ClosedRange<Double> = 14...36
 
     init() {
         let saved = UserDefaults.standard.double(forKey: "transcriptFontSize")
         fontSize = saved == 0 ? 20 : min(max(saved, Self.fontSizes.lowerBound), Self.fontSizes.upperBound)
+        showToc = UserDefaults.standard.object(forKey: "transcriptShowToc") as? Bool ?? true
+    }
+
+    var sidebarVisible: Bool { showToc && !toc.isEmpty }
+
+    /// The contents row to mark as being read: the section holding the current segment, else the chapter.
+    var currentTocRow: Int? {
+        let current = toc.filter(\.isCurrentUnit)
+        if let seg = currentSegment, let section = current.last(where: { $0.isSection && ($0.segment ?? .max) <= seg }) {
+            return section.id
+        }
+        return current.first { !$0.isSection }?.id
+    }
+
+    /// Fills the contents from the book: every chapter, and the sections of the one being read,
+    /// matched to the transcript's headings in order.
+    func loadToc() {
+        guard let pos = book else { toc = []; return }
+        let b = pos.book
+        let sections = b.sections(ofUnit: pos.unit)
+        var sectionSegments: [Int: Int] = [:]
+        if pos.wholeUnit {
+            let headings = segments.filter { $0.kind == .heading }
+            var cursor = 0
+            for entry in sections {
+                let want = PDFChapters.key(b.entries[entry].title)
+                guard !want.isEmpty else { continue }
+                if let i = headings[cursor...].firstIndex(where: { seg in
+                    let got = PDFChapters.key(seg.sentences.compactMap { sentences.indices.contains($0) ? sentences[$0] : nil }.joined())
+                    return !got.isEmpty && (got == want || got.hasSuffix(want) || want.hasSuffix(got))
+                }) {
+                    sectionSegments[entry] = headings[i].id
+                    cursor = i + 1
+                }
+            }
+        }
+        var rows: [TocRow] = []
+        for (u, entry) in b.units.enumerated() {
+            let current = u == pos.unit
+            rows.append(TocRow(id: entry, title: b.entries[entry].title, isSection: false, unit: u, isCurrentUnit: current,
+                               segment: current && pos.wholeUnit ? segments.first?.id : nil))
+            if current {
+                rows += sections.map { TocRow(id: $0, title: b.entries[$0].title, isSection: true, unit: u, isCurrentUnit: true,
+                                              segment: sectionSegments[$0]) }
+            }
+        }
+        toc = rows
     }
 
     /// The transcript segment holding the sentence being read.
@@ -62,6 +129,14 @@ final class TranscriptPlayer {
     var onCopy: () -> String = { "" }
     /// The skim summary for the reading that just started, if it is a skim.
     var summaryForReading: () -> String? = { nil }
+    /// The PDF book and chapter of the reading that just started, if it comes from one.
+    var bookForReading: () -> BookPosition? = { nil }
+    /// Reads another chapter of the book (a click in the contents, or Next chapter).
+    var onReadUnit: (BookPosition) -> Void = { _ in }
+    /// Width the contents sidebar adds to the window.
+    static let sidebarWidth: CGFloat = 190
+    /// Whether the window's frame currently makes room for the sidebar.
+    private var sidebarInFrame = false
 
     init(speech: SpeechController) {
         self.speech = speech
@@ -87,10 +162,14 @@ final class TranscriptPlayer {
                                   onReplay: { [weak speech] in speech?.replay() },
                                   onSave: { [weak self] in self?.flash(self?.onSave() ?? "") },
                                   onCopy: { [weak self] in self?.flash(self?.onCopy() ?? "") },
-                                  onClose: { [weak self] in self?.close() })
+                                  onClose: { [weak self] in self?.close() },
+                                  onToc: { [weak self] row in self?.openTocRow(row) },
+                                  onToggleToc: { [weak self] in self?.toggleToc() },
+                                  onNextUnit: { [weak self] in self?.readNextUnit() })
         panel.contentView = FirstClickHostingView(rootView: view)
         if !panel.setFrameUsingName("HoverReadTranscript") { placeTopRight() }
         panel.setFrameAutosaveName("HoverReadTranscript")
+        sidebarInFrame = UserDefaults.standard.bool(forKey: "transcriptSidebarInFrame")
 
         // Async: the new reading's title and kind are set just after its utterance starts.
         speech.$utterance.dropFirst().sink { [weak self] _ in
@@ -120,9 +199,49 @@ final class TranscriptPlayer {
         model.sentences = speech.sentences
         model.title = speech.lastRequest?.title
         model.summary = speech.isSkim ? summaryForReading() : nil
+        model.book = bookForReading()
+        model.loadToc()
         model.now = nil
         model.finished = false
         model.note = nil
+        fitSidebar()
+    }
+
+    // MARK: - Contents sidebar
+
+    /// Widens the window to the left for the sidebar, or narrows it back, keeping its right edge.
+    private func fitSidebar() {
+        let want = model.sidebarVisible
+        guard want != sidebarInFrame else { return }
+        sidebarInFrame = want
+        UserDefaults.standard.set(want, forKey: "transcriptSidebarInFrame")
+        var frame = panel.frame
+        let delta = want ? Self.sidebarWidth : -Self.sidebarWidth
+        frame.size.width = max(panel.minSize.width, frame.width + delta)
+        frame.origin.x = panel.frame.maxX - frame.width
+        panel.setFrame(frame, display: true, animate: panel.isVisible)
+    }
+
+    private func toggleToc() {
+        model.showToc.toggle()
+        fitSidebar()
+    }
+
+    private func openTocRow(_ row: TranscriptModel.TocRow) {
+        guard let book = model.book?.book else { return }
+        if let segment = row.segment {
+            if !speech.isSpeaking { speech.replay() }
+            speech.jump(toSegment: segment)
+        } else if row.isCurrentUnit && row.isSection && model.book?.wholeUnit == true {
+            return // a section whose heading wasn't found in the transcript
+        } else {
+            onReadUnit(BookPosition(book: book, unit: row.unit, wholeUnit: true))
+        }
+    }
+
+    private func readNextUnit() {
+        guard let pos = model.book, pos.unit + 1 < pos.book.units.count else { return }
+        onReadUnit(BookPosition(book: pos.book, unit: pos.unit + 1, wholeUnit: true))
     }
 
     private func present() {
@@ -205,8 +324,25 @@ private struct TranscriptView: View {
     let onSave: () -> Void
     let onCopy: () -> Void
     let onClose: () -> Void
+    var onToc: (TranscriptModel.TocRow) -> Void = { _ in }
+    var onToggleToc: () -> Void = {}
+    var onNextUnit: () -> Void = {}
 
     var body: some View {
+        HStack(spacing: 0) {
+            if model.sidebarVisible {
+                TocSidebar(model: model, canJump: speech.canSkip || !speech.isSpeaking, onToc: onToc)
+                    .frame(width: TranscriptPlayer.sidebarWidth)
+                Divider()
+            }
+            main
+        }
+        .frame(minWidth: 300, minHeight: 180)
+        .background(.regularMaterial)
+        .ignoresSafeArea()
+    }
+
+    private var main: some View {
         VStack(spacing: 0) {
             header
             Divider()
@@ -223,17 +359,22 @@ private struct TranscriptView: View {
             Divider()
             footer
         }
-        .frame(minWidth: 300, minHeight: 180)
-        .background(.regularMaterial)
-        .ignoresSafeArea()
+    }
+
+    private var nextUnit: Int? {
+        guard let pos = model.book, pos.unit + 1 < pos.book.units.count else { return nil }
+        return pos.unit + 1
     }
 
     private var header: some View {
         HStack(spacing: 2) {
+            if !model.toc.isEmpty {
+                BarButton(title: nil, symbol: "sidebar.left", help: model.showToc ? "Hide contents" : "Show contents", action: onToggleToc)
+            }
             Image(systemName: speech.isSkim || model.summary != nil ? "sparkles" : "waveform")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
-                .padding(.leading, 8)
+                .padding(.leading, model.toc.isEmpty ? 8 : 2)
             Text(model.note ?? model.title ?? "Now reading")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
@@ -289,7 +430,11 @@ private struct TranscriptView: View {
             if speech.isSpeaking {
                 BarButton(title: nil, symbol: "stop.fill", help: "Stop (Esc)") { speech.stop() }
             } else {
-                BarButton(title: model.finished ? "Play again" : nil, symbol: "play.fill", help: "Read it again from the start", action: onReplay)
+                BarButton(title: model.finished && nextUnit == nil ? "Play again" : nil, symbol: "play.fill", help: "Read it again from the start", action: onReplay)
+                if model.finished, let next = nextUnit, let book = model.book?.book {
+                    BarButton(title: "Next \(book.unitName.lowercased())", symbol: "forward.fill",
+                              help: "Read \(book.title(ofUnit: next))", action: onNextUnit)
+                }
             }
             ProgressView(value: model.finished ? 1 : (model.now?.progress ?? 0))
                 .progressViewStyle(.linear)
@@ -410,11 +555,78 @@ private struct SegmentRow: View, Equatable {
     }
 }
 
+/// The contents of the PDF being read: its chapters, and the sections of the one being read.
+/// Click a chapter to read it, or a section to carry on from there.
+private struct TocSidebar: View {
+    @ObservedObject var model: TranscriptModel
+    /// Sections can be jumped to (Phonon voice; the system voice can't skip).
+    let canJump: Bool
+    let onToc: (TranscriptModel.TocRow) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let pos = model.book {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(pos.book.url.deletingPathExtension().lastPathComponent)
+                        .font(.system(size: 11, weight: .semibold))
+                        .lineLimit(1).truncationMode(.middle)
+                    Text(pos.book.label(ofUnit: pos.unit))
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.top, 9)
+                .padding(.bottom, 6)
+            }
+            Divider()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 1) {
+                        ForEach(model.toc) { row in
+                            rowView(row).id(row.id)
+                        }
+                    }
+                    .padding(.vertical, 6)
+                    .padding(.horizontal, 5)
+                }
+                .onAppear { scrollToCurrent(proxy, animated: false) }
+                .onChange(of: model.toc) { _, _ in scrollToCurrent(proxy, animated: false) }
+                .onChange(of: model.currentTocRow) { _, _ in
+                    if !model.hovering { scrollToCurrent(proxy, animated: true) }
+                }
+            }
+        }
+    }
+
+    private func scrollToCurrent(_ proxy: ScrollViewProxy, animated: Bool) {
+        guard let id = model.currentTocRow else { return }
+        if animated { withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .center) } }
+        else { DispatchQueue.main.async { proxy.scrollTo(id, anchor: .center) } }
+    }
+
+    @ViewBuilder private func rowView(_ row: TranscriptModel.TocRow) -> some View {
+        let marked = row.id == model.currentTocRow
+        let disabled = row.isSection && (row.segment == nil || !canJump)
+        Text(row.title)
+            .font(.system(size: row.isSection ? 11 : 12, weight: row.isCurrentUnit && !row.isSection ? .semibold : .regular))
+            .foregroundStyle(disabled ? AnyShapeStyle(.tertiary) : row.isSection || row.isCurrentUnit ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+            .lineLimit(2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, row.isSection ? 16 : 6)
+            .padding(.trailing, 6)
+            .padding(.vertical, 4)
+            .background(marked ? Color.accentColor.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 5))
+            .contentShape(Rectangle())
+            .onTapGesture { if !disabled { onToc(row) } }
+            .help(row.isSection ? (disabled ? "" : "Read from here") : row.isCurrentUnit && model.book?.wholeUnit == true ? "Reading this" : "Read this \(model.book?.book.unitName.lowercased() ?? "chapter")")
+    }
+}
+
 // MARK: - Developer snapshots
 
 extension TranscriptPlayer {
     /// `HoverRead --render-transcript <dir>`: draws the mini player mid-skim, light and dark, to PNGs.
-    static func renderSnapshots(to dir: URL) {
+    static func renderSnapshots(to dir: URL, book: BookPosition? = nil) {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let speech = SpeechController(voices: VoiceSettings())
         let parts: [(SpeechSegment.Kind, [String])] = [
@@ -438,10 +650,33 @@ extension TranscriptPlayer {
         let sentence = sentences[3]
         let word = sentence.range(of: "perpendicular")!
         model.now = .init(sentence: 3, sentenceText: sentence, chunkText: sentence, word: word, progress: 0.45)
+        var size = CGSize(width: 440, height: 380)
+        var name = "transcript"
+        if let book {
+            // The chapter's reading plan, as the speech controller would lay it out.
+            let plan = SpeechPlanner.plan(book.book.text(ofUnit: book.unit))
+            model.segments = []
+            sentences = []
+            for (i, seg) in plan.enumerated() {
+                let parts = TextChunker.sentences(seg.text)
+                model.segments.append(.init(id: i, kind: seg.kind, sentences: sentences.count..<(sentences.count + parts.count), firstChunk: i))
+                sentences += parts
+            }
+            model.sentences = sentences
+            model.summary = nil
+            model.title = book.book.title(ofUnit: book.unit)
+            model.book = book
+            model.loadToc()
+            // Somewhere in the second section, if it has one.
+            let target = model.toc.filter(\.isSection).dropFirst().first?.segment.map { $0 + 1 } ?? min(3, model.segments.count - 1)
+            let s = model.segments[min(target, model.segments.count - 1)].sentences.lowerBound
+            model.now = .init(sentence: s, sentenceText: sentences[s], chunkText: sentences[s], word: nil, progress: 0.4)
+            size = CGSize(width: 440 + sidebarWidth, height: 460)
+            name = "transcript-book"
+        }
         for dark in [false, true] {
             let view = TranscriptView(model: model, speech: speech, voices: speech.voices,
                                       onJump: { _ in }, onReplay: {}, onSave: {}, onCopy: {}, onClose: {})
-            let size = CGSize(width: 440, height: 380)
             let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
             host.frame = CGRect(origin: .zero, size: size)
             let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
@@ -451,7 +686,7 @@ extension TranscriptPlayer {
             RunLoop.main.run(until: Date().addingTimeInterval(0.8))
             guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { continue }
             host.cacheDisplay(in: host.bounds, to: rep)
-            try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("transcript\(dark ? "-dark" : "").png"))
+            try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("\(name)\(dark ? "-dark" : "").png"))
         }
     }
 }

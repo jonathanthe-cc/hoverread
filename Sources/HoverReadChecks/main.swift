@@ -30,8 +30,8 @@ check("empty cells skipped", filter("| a |  | c |"), "a, c.")
 check("separator row only", filter("|---|:---:|"), "")
 
 // MARK: SmartFilter — markup and symbols
-check("PRD markup example", filter("**Note:** see [docs](https://x.io) → §4"), "Note: see docs 4.")
-check("PRD bullets example", filter("• item one ••• item two"), "item one item two.")
+check("markup example", filter("**Note:** see [docs](https://x.io) → §4"), "Note: see docs 4.")
+check("bullets example", filter("• item one ••• item two"), "item one item two.")
 check("list items", filter("- First point\n- Second point"), "First point. Second point.")
 check("numbered list", filter("1. Install\n2) Run"), "Install. Run.")
 check("heading + paragraph", filter("## Results\nThe model works well."), "Results. The model works well.")
@@ -726,6 +726,131 @@ check("aligner: a wide window finds a first passage, then one far ahead (no over
 check("aligner: a wide window finds a passage far ahead", wideAligner.locate("The main axis is defined by flex-direction.") != nil, true)
 var narrowAligner = TextAligner(source: "Intro words here. " + String(repeating: "filler text goes on and on ", count: 300) + "The main axis is defined by flex-direction.")
 check("aligner: the default window stays near", narrowAligner.locate("The main axis is defined by flex-direction.") == nil, true)
+
+// MARK: Notes — model and Markdown
+let noteDate = Date(timeIntervalSince1970: 1_797_000_000)
+let longNote = Note(raw: "## The two axes\nWhen working with flexbox you need to think in terms of two axes: the main axis and the cross axis, which matter a lot.",
+                    filtered: "", appName: "Safari", windowTitle: "Flexbox — MDN", pageTitle: "Basic concepts of flexbox",
+                    url: "https://developer.mozilla.org/flex", created: noteDate, tags: ["css", "layout"],
+                    exchanges: [NoteExchange(question: "What is the cross axis?", answer: "The one at right angles to the main axis.")])
+check("note: title drops heading marks", longNote.title, "The two axes")
+check("note: long first line cut at a word", Note(raw: String(repeating: "word ", count: 30), filtered: "", appName: "x").title.hasSuffix("word…"), true)
+check("note: source line prefers page title", longNote.sourceLine, "Safari · Basic concepts of flexbox")
+check("note: heading is the page, else the first line", [longNote.heading, Note(raw: "Just text", filtered: "", appName: "x").heading], ["Basic concepts of flexbox", "Just text"])
+check("note: tags parsed from a field", Note.parseTags("#CSS, layout  css,,grid"), ["css", "layout", "grid"])
+let noteMD = NoteMarkdown.note(longNote)
+check("note markdown: heading, link, tags, quote, Q&A",
+      [noteMD.hasPrefix("## Basic concepts of flexbox\n\n*Safari · "), noteMD.contains("<https://developer.mozilla.org/flex>"),
+       noteMD.contains("#css #layout"), noteMD.contains("> ## The two axes\n> When working"), noteMD.contains("**Q:** What is the cross axis?\n\nThe one at right angles")],
+      [true, true, true, true, true])
+check("note markdown: blank lines stay inside the quote", NoteMarkdown.quote("a\n\nb"), "> a\n>\n> b")
+check("note markdown: document joins notes", NoteMarkdown.document([longNote, longNote]).components(separatedBy: "\n---\n").count, 2)
+
+// MARK: Notes — SQLite store with FTS5
+do {
+    let store = try NoteStore.inMemory()
+    var a = longNote
+    let b = Note(raw: "Größe und Gewicht: über fünf Meter.", filtered: "", appName: "Preview", windowTitle: "paper.pdf",
+                 created: noteDate.addingTimeInterval(60))
+    let c = Note(raw: "Pinned but old thought about naïve résumé parsing.", filtered: "", appName: "Notes",
+                 created: noteDate.addingTimeInterval(-600), pinned: true)
+    try store.save(a); try store.save(b); try store.save(c)
+    check("store: count", store.count, 3)
+    check("store: pinned first, then newest", try store.all().map(\.appName), ["Notes", "Preview", "Safari"])
+    check("store: round trip keeps every field", try store.note(id: a.id), a)
+    check("store: prefix search", try store.search("flex").map(\.id), [a.id])
+    check("store: search ignores accents", try store.search("uber funf").map(\.id), [b.id])
+    check("store: search finds accented words typed plain", try store.search("naive resume").map(\.id), [c.id])
+    check("store: search covers source, tags and answers", [try store.search("MDN").count, try store.search("layout").count, try store.search("right angles").count], [1, 1, 1])
+    check("store: every word must match", try store.search("flex Preview").count, 0)
+    check("store: FTS syntax can't break the query", try store.search("\"AND OR -( flex:").count >= 0, true)
+    check("store: empty search lists all", try store.search("  ").count, 3)
+    a.raw = "Changed text about grids."
+    a.tags = ["grid"]
+    try store.save(a)
+    check("store: edit updates the search index", [try store.search("axes").map(\.id), try store.search("grids").map(\.id)], [[], [a.id]])
+    check("store: edit keeps one row", store.count, 3)
+    try store.delete(id: b.id)
+    check("store: delete removes note and index entry", [store.count, try store.search("Größe").count], [2, 0])
+    try store.save(b)
+    check("store: undo by saving again", try store.search("Größe").map(\.id), [b.id])
+} catch {
+    failures += 1
+    print("FAIL  note store threw: \(error)")
+}
+check("fts query quotes words as prefixes", NoteStore.ftsQuery("flex-box \"x\""), "\"flex\"* \"box\"* \"x\"*")
+check("fts query of punctuation only", NoteStore.ftsQuery("-- !!"), nil)
+
+// MARK: Ask Gemini — request and stream
+let askBody = try! JSONSerialization.jsonObject(with: GeminiAsk.request(
+    passage: "| a | b |\n|---|---|\n| 1 | 2 |", source: "Safari",
+    history: [NoteExchange(question: "Q1", answer: "A1")], question: "Q2")) as! [String: Any]
+let askContents = askBody["contents"] as! [[String: Any]]
+let askTexts = askContents.map { (($0["parts"] as! [[String: Any]])[0]["text"] as! String) }
+check("ask: turns alternate user/model", askContents.map { $0["role"] as! String }, ["user", "model", "user"])
+check("ask: passage sent raw, once, with the first question",
+      [askTexts[0].contains("| a | b |\n|---|---|"), askTexts[0].hasSuffix("Question: Q1"), askTexts[0].contains("(from Safari)"), askTexts[2] == "Q2"],
+      [true, true, true, true])
+func thinking(_ model: String) -> String? {
+    let b = try! JSONSerialization.jsonObject(with: GeminiAsk.request(passage: "p", source: nil, history: [], question: "q", model: model)) as! [String: Any]
+    return ((b["generationConfig"] as? [String: Any])?["thinkingConfig"] as? [String: Any])?["thinkingLevel"] as? String
+}
+check("ask: minimal thinking on Gemini 3 only", [thinking("gemini-3.5-flash-lite"), thinking("gemini-2.5-flash")], ["minimal", nil])
+check("ask: system instruction set", (askBody["systemInstruction"] as? [String: Any]) != nil, true)
+let hugeAsk = String(data: GeminiAsk.request(passage: String(repeating: "x", count: 70_000), source: nil, history: [], question: "q"), encoding: .utf8)!
+check("ask: long passage cut with a note", hugeAsk.contains("passage cut here") && hugeAsk.count < 62_000, true)
+check("ask: translate names the language", GeminiAsk.QuickPrompt.translate.question(language: "German").contains("into German"), true)
+check("sse: text delta", GeminiAsk.parse(sseLine: #"data: {"candidates":[{"content":{"parts":[{"text":"Hel"},{"text":"lo"}],"role":"model"}}]}"#), [.text("Hello")])
+check("sse: finished normally adds nothing", GeminiAsk.parse(sseLine: #"data: {"candidates":[{"content":{"parts":[{"text":"!"}]},"finishReason":"STOP"}]}"#), [.text("!")])
+check("sse: cut off", GeminiAsk.parse(sseLine: #"data: {"candidates":[{"content":{"parts":[{"text":"x"}]},"finishReason":"MAX_TOKENS"}]}"#), [.text("x"), .stopped("MAX_TOKENS")])
+check("sse: thoughts skipped", GeminiAsk.parse(sseLine: #"data: {"candidates":[{"content":{"parts":[{"text":"hmm","thought":true},{"text":"Yes"}]}}]}"#), [.text("Yes")])
+check("sse: blocked prompt", GeminiAsk.parse(sseLine: #"data: {"promptFeedback":{"blockReason":"SAFETY"}}"#), [.stopped("SAFETY")])
+check("sse: error event", GeminiAsk.parse(sseLine: #"data: {"error":{"code":429,"message":"Quota exceeded"}}"#), [.error("Quota exceeded")])
+check("sse: other lines ignored", [GeminiAsk.parse(sseLine: ""), GeminiAsk.parse(sseLine: ": keep-alive"), GeminiAsk.parse(sseLine: "data: [DONE]")], [nil, nil, nil])
+check("sse: stop reasons explained", GeminiAsk.describe(stop: "SAFETY").contains("safety"), true)
+
+
+// MARK: PDF chapters
+do {
+    let e = { (t: String, l: Int, p: Int) in OutlineEntry(title: t, level: l, page: p) }
+    let book = [e("Preface", 0, 2), e("Part I", 0, 10), e("Chapter 1", 1, 11), e("Chapter 2", 1, 40),
+                e("1.1 Bits", 2, 12), e("Part II", 0, 200), e("Chapter 3", 1, 201), e("Index", 0, 380)]
+    let cleanedBook = PDFChapters.cleaned(book, pageCount: 400)
+    check("pdf: backwards entry dropped", cleanedBook.map(\.title), ["Preface", "Part I", "Chapter 1", "Chapter 2", "Part II", "Chapter 3", "Index"])
+    check("pdf: parts on top read by chapter", PDFChapters.readingLevel(cleanedBook, pageCount: 400), 1)
+    let paper = (0..<6).map { e("Section \($0)", 0, $0 * 2) } + [e("Sub", 1, 3)]
+    check("pdf: paper reads by top-level section", PDFChapters.readingLevel(PDFChapters.cleaned(paper, pageCount: 12).sorted { $0.page < $1.page }, pageCount: 12), 0)
+    let units = PDFChapters.units(cleanedBook, level: 1)
+    check("pdf: units", units.count, 7)
+    check("pdf: page 45 is in chapter 2", PDFChapters.unit(containingPage: 45, entries: cleanedBook, units: units).map { cleanedBook[units[$0]].title }, "Chapter 2")
+    check("pdf: page before the first entry", PDFChapters.unit(containingPage: 0, entries: cleanedBook, units: units), 0)
+    let nested = PDFChapters.cleaned([e("Methods", 0, 1), e("Data", 1, 1), e("Model", 1, 2), e("Deep", 2, 2), e("Results", 0, 4)], pageCount: 6)
+    let nu = PDFChapters.units(nested, level: 0)
+    check("pdf: sections one level down", PDFChapters.sections(ofUnit: 0, entries: nested, units: nu).map { nested[$0].title }, ["Data", "Model"])
+    check("pdf: levels made relative", PDFChapters.cleaned([e("A", 1, 0), e("B", 2, 1)], pageCount: 3).map(\.level), [0, 1])
+
+    let pages = ["Title page", "Contents\n1 Intro", "CHAPTER 1\nThe Beginning\nIt was a dark night.", "more text\n7",
+                 "Chapter Two\nThe Middle\nThen came day."]
+    check("pdf: chapters found in text", PDFChapters.detect(pages: pages).map(\.title), ["CHAPTER 1: The Beginning", "Chapter Two: The Middle"])
+    check("pdf: one match is not chapters", PDFChapters.detect(pages: Array(pages.prefix(4))).count, 0)
+    check("pdf: running heads repeat no chapter", PDFChapters.detect(pages: ["SECTION 1 – BASIS\nText.", "SECTION 1 – BASIS CONTINUED\nMore.", "SECTION 2 – DISCONTINUED OPERATIONS\nText."]).map(\.page), [0, 2])
+    check("pdf: numbering must start near one", PDFChapters.detect(pages: ["Capítulo III – A\nx", "Capítulo VI – B\ny"]).count, 0)
+    check("pdf: the commoner heading kind wins", PDFChapters.detect(pages: ["Part 1\nx", "Chapter 1\ny", "Chapter 2\nz", "Chapter 3\nw"]).map(\.page), [1, 2, 3])
+
+    let words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"]
+    let runPages = (1...6).map { "THE ART OF CODE    \($0 * 2)\nBody text \(words[$0 - 1]).\nMore about \(words[6 - $0]).\n\($0 * 2 + 100)" }
+    let heads = PDFChapters.runningHeads(pages: runPages)
+    check("pdf: running head found", heads.contains(PDFChapters.key("THE ART OF CODE")), true)
+    check("pdf: running head and page number cleaned", PDFChapters.clean(runPages[0], heads: heads), "Body text alpha.\nMore about foxtrot.")
+    check("pdf: \"continued\" head dropped", PDFChapters.clean("SECTION 5 – TAXATION CONTINUED\nText.", heads: PDFChapters.continuedHeads(titles: ["SECTION 5 – TAXATION"])), "Text.")
+    check("pdf: body lines kept", PDFChapters.clean("THE ART OF CODE\nThe art of code is long.", heads: heads), "The art of code is long.")
+
+    check("pdf: numbered heading dropped", PDFChapters.dropLeadingTitle("3 Model Architecture\nMost models are", title: "Model Architecture"), "Most models are")
+    check("pdf: two-line heading dropped", PDFChapters.dropLeadingTitle("Chapter 3\nThe Title\n\nIt begins.", title: "Chapter 3: The Title"), "It begins.")
+    check("pdf: chapter line over title", PDFChapters.dropLeadingTitle("CHAPTER 3\nThe Title\nIt begins.", title: "The Title"), "It begins.")
+    check("pdf: unrelated first line kept", PDFChapters.dropLeadingTitle("We begin here.\nMore.", title: "Results"), "We begin here.\nMore.")
+    check("pdf: partial match kept", PDFChapters.dropLeadingTitle("The\nrest of it", title: "The Long Title Here"), "The\nrest of it")
+}
 
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

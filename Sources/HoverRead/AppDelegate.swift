@@ -15,6 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var reading: CapturedSelection?
     private var skimTask: Task<Void, Never>?
     private var review: ReviewCenter!
+    private var notes: NotesCenter!
+    private var ask: AskPanel!
     private var cancellables = Set<AnyCancellable>()
     private var trustTimer: Timer?
     private var lastSelection: CapturedSelection?
@@ -82,10 +84,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.review.listening(to: sel)
         }
         bar.onSkim = { [weak self] sel in self?.skim(sel) }
+        setUpNotesAndGemini()
         transcript = TranscriptPlayer(speech: speech)
         transcript.onSave = { [weak self] in self?.saveReadingForReview() ?? "" }
         transcript.onCopy = { [weak self] in self?.copyReadingAsNote() ?? "" }
         transcript.summaryForReading = { [weak self] in self?.reading?.skim?.summary }
+        transcript.bookForReading = { [weak self] in self?.currentReading?.book }
+        transcript.onReadUnit = { [weak self] pos in self?.readBookUnit(pos) }
         obsidian = ObsidianSync(review: review)
         review.onChange = { [weak self] in self?.obsidian.scheduleSync() }
         api = LocalAPI { [weak self] request in await self?.handleAPI(request) ?? (500, ["error": "Not ready"]) }
@@ -180,6 +185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(item("Read selection now (⌥⌘R)", #selector(readNow)))
         menu.addItem(item("Read page or section under pointer (⌃⌥A)", #selector(readPage)))
+        menu.addItem(item("Read PDF chapter under pointer (⌃⌥C)", #selector(readChapter)))
         menu.addItem(item("Read article in front window (⌃⌥W)", #selector(readArticle)))
         menu.addItem(item("Read clipboard", #selector(readClipboardItem)))
         menu.addItem(item("Skim the page in front window (⌃⌥S)", #selector(skimFront)))
@@ -191,6 +197,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             save.isEnabled = lastSelection != nil && speech.usesPhonon
             menu.addItem(save)
         }
+        menu.addItem(.separator())
+        addNotesMenu(to: menu)
         menu.addItem(.separator())
         let dueCount = review.due.count
         let reviewItem = item(dueCount > 0 ? "Review lessons… (\(dueCount) due)" : "Review lessons…", #selector(openReview))
@@ -337,6 +345,144 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         bar.setStatus(outcome.note ?? result.summary.map { "In short: \($0)" }
                       ?? "Picked by \(outcome.engine.shortName). Marked in green on the page.")
         if skimReadsAloud { bar.speak() }
+    }
+
+    // MARK: - Notes and Ask Gemini
+
+    private func setUpNotesAndGemini() {
+        notes = NotesCenter()
+        ask = AskPanel(speech: speech)
+        ask.speakFilter = { [weak self] in self?.filterMode ?? .smart }
+        ask.onSave = { [weak self] model in self?.saveConversation(model) ?? "" }
+        notes.onSpeak = { [weak self] note in
+            guard let self else { return }
+            self.speech.speak(note.raw, filter: self.filterMode, title: note.title)
+        }
+        notes.onAsk = { [weak self] note in
+            self?.ask.show(passage: note.raw, source: note.sourceLine.isEmpty ? nil : note.sourceLine,
+                           selection: nil, noteID: note.id, history: note.exchanges)
+        }
+        bar.onAddNote = { [weak self] sel in self?.addNote(sel) ?? "" }
+        bar.onAsk = { [weak self] sel in self?.askGemini(sel) }
+    }
+
+    private func addNote(_ sel: CapturedSelection) -> String {
+        guard let saved = notes.add(sel) else { return "Nothing to save" }
+        return saved.isNew ? "Added to Notes" : "Already in Notes"
+    }
+
+    private func askGemini(_ sel: CapturedSelection) {
+        lastSelection = sel
+        let source = [sel.appName, sel.pageTitle ?? sel.windowTitle].compactMap { $0 }.joined(separator: " · ")
+        ask.show(passage: sel.text, source: source, selection: sel, noteID: nil)
+    }
+
+    /// Saves Ask Gemini's new questions and answers: into the note they came from, or as a new note.
+    private func saveConversation(_ model: AskModel) -> String {
+        let fresh = Array(model.exchanges.dropFirst(model.savedCount))
+        if let id = model.noteID {
+            guard !fresh.isEmpty else { return "Already saved" }
+            notes.append(fresh, to: id)
+        } else {
+            let sel = model.selection ?? CapturedSelection(text: model.passage, bounds: nil, appName: model.source ?? "HoverRead",
+                                                           bundleID: nil, pid: 0, windowTitle: nil, source: .clipboard)
+            guard let saved = notes.add(sel, exchanges: fresh) else { return "Nothing to save" }
+            model.noteID = saved.note.id
+        }
+        model.savedCount = model.exchanges.count
+        return "Saved to Notes"
+    }
+
+    private func addNotesMenu(to menu: NSMenu) {
+        let add = item("Add last selection to Notes", #selector(addLastToNotes))
+        add.isEnabled = lastSelection != nil
+        menu.addItem(add)
+        let askItem = item("Ask Gemini about last selection…", #selector(askAboutLast))
+        askItem.isEnabled = lastSelection != nil
+        menu.addItem(askItem)
+        let open = item(notes.total > 0 ? "Open Notes… (\(notes.total))" : "Open Notes…", #selector(openNotes))
+        open.image = NSImage(systemSymbolName: "note.text", accessibilityDescription: nil)
+        menu.addItem(open)
+
+        let top = NSMenuItem(title: "Ask Gemini settings", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        let keyState: String
+        if GeminiClient.keyFromEnvironment { keyState = "API key: from GEMINI_API_KEY variable" }
+        else if GeminiClient.apiKey() != nil { keyState = "API key: in Keychain" }
+        else { keyState = "API key: not set" }
+        let state = NSMenuItem(title: keyState, action: nil, keyEquivalent: "")
+        state.isEnabled = false
+        sub.addItem(state)
+        sub.addItem(item("API key…", #selector(editGeminiKey)))
+        sub.addItem(item("Model: \(GeminiClient.model)…", #selector(editGeminiModel)))
+        top.submenu = sub
+        menu.addItem(top)
+    }
+
+    @objc private func addLastToNotes() {
+        guard let sel = lastSelection else { return }
+        let message = addNote(sel)
+        if bar.isVisible { bar.setStatus(message) }
+    }
+
+    @objc private func askAboutLast() {
+        guard let sel = lastSelection else { return }
+        askGemini(sel)
+    }
+
+    @objc private func openNotes() { notes.openWindow() }
+
+    @objc private func editGeminiKey() {
+        let alert = NSAlert()
+        alert.messageText = "Gemini API key"
+        alert.informativeText = """
+        Paste a Google AI Studio key (aistudio.google.com/apikey). HoverRead keeps it in your Keychain as         GEMINI_API_KEY, never in a file.\(GeminiClient.keyFromEnvironment ? "\n\nThe GEMINI_API_KEY environment variable is set and is used instead while it is." : "")
+        """
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
+        field.placeholderString = GeminiClient.apiKey() == nil ? "API key" : "•••••••• (leave empty to keep)"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        if GeminiClient.apiKey() != nil, !GeminiClient.keyFromEnvironment { alert.addButton(withTitle: "Remove Key") }
+        NSApp.activate(ignoringOtherApps: true)
+        alert.window.initialFirstResponder = field
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            let key = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty else { return }
+            if !GeminiClient.saveKey(key) {
+                let fail = NSAlert()
+                fail.messageText = "The Keychain refused to store the key."
+                fail.runModal()
+            }
+        case .alertThirdButtonReturn:
+            GeminiClient.saveKey(nil)
+        default: break
+        }
+    }
+
+    @objc private func editGeminiModel() {
+        let alert = NSAlert()
+        alert.messageText = "Gemini model"
+        alert.informativeText = "The model ID used for Ask Gemini, smart skim and cards. Default: \(GeminiReview.defaultModel)."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        field.stringValue = GeminiClient.model
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Use Default")
+        NSApp.activate(ignoringOtherApps: true)
+        alert.window.initialFirstResponder = field
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            let id = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !id.isEmpty, id.allSatisfy({ $0.isLetter || $0.isNumber || "-._".contains($0) }) {
+                UserDefaults.standard.set(id, forKey: "geminiModel")
+            }
+        case .alertThirdButtonReturn:
+            UserDefaults.standard.removeObject(forKey: "geminiModel")
+        default: break
+        }
     }
 
     // MARK: - Mini player: save and copy
@@ -594,7 +740,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let iso = ISO8601DateFormatter()
         switch (r.method, r.path) {
         case ("GET", "/v1/status"):
-            return (200, ["speaking": speech.isSpeaking, "lessons": review.lessons.count, "due": review.due.count,
+            return (200, ["speaking": speech.isSpeaking, "lessons": review.lessons.count, "due": review.due.count, "notes": notes.total,
                           "accessibility": AXIsProcessTrusted()])
         case ("POST", "/v1/speak"):
             guard let text = r.json?["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -648,6 +794,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "lesson":
                 if let link = query["url"] { Task { await self.addLesson(fromLink: link, openWindow: true) } }
             case "read-clipboard": readClipboard()
+            case "notes": notes.openWindow()
             default: break
             }
         }
@@ -797,6 +944,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // From the menu the pointer is on the menu bar, so this reads the most visible page of the front window.
     @objc private func readPage() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.monitor.readPage() }
+    }
+
+    @objc private func readChapter() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.monitor.readPage(chapter: true) }
+    }
+
+    /// Reads one chapter of a PDF book straight away (a click in the mini player's contents, or Next chapter).
+    private func readBookUnit(_ pos: BookPosition) {
+        let base = currentReading
+        DispatchQueue.global(qos: .userInitiated).async {
+            let text = pos.book.text(ofUnit: pos.unit)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                var sel = CapturedSelection(text: text, bounds: nil, appName: base?.appName ?? "PDF", bundleID: base?.bundleID,
+                                            pid: base?.pid ?? 0, windowTitle: base?.windowTitle ?? pos.book.url.lastPathComponent,
+                                            source: .accessibility, label: pos.book.label(ofUnit: pos.unit))
+                sel.pageTitle = pos.book.title(ofUnit: pos.unit)
+                sel.book = BookPosition(book: pos.book, unit: pos.unit, wholeUnit: true)
+                self.lastSelection = sel
+                self.reading = sel
+                self.bar.hide()
+                self.speech.speak(sel.text, filter: self.filterMode, title: sel.pageTitle)
+                self.review.listening(to: sel)
+            }
+        }
     }
 
     @objc private func toggleHover() {
