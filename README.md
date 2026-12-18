@@ -23,6 +23,8 @@ Highlight text anywhere (or rest the pointer on a highlight) and a small bar off
 
 ⌘A still works too, but the browser then highlights the whole page.
 
+Every key, menu command, link and API endpoint on two pages: [docs/cheatsheet.pdf](docs/cheatsheet.pdf) (source: `docs/cheatsheet.html`).
+
 ## Features
 
 ### Reading
@@ -34,6 +36,7 @@ Highlight text anywhere (or rest the pointer on a highlight) and a small bar off
 - **Transcript mini player:** a floating window, top-right until you move it, shows the text being read in large type, following along sentence by sentence (read text fades, the current word is marked). It stays put while you switch tabs or apps, so you don't lose your place. Click a paragraph to read from there; A−/A+ for size; buttons to save for review or copy as Markdown. Menu → *Show transcript in a mini player* turns it off.
 - **PDF chapters (⌃⌥C):** a PDF with bookmarks is read one chapter at a time, not just page by page or all at once. A book with *Part I, Part II* at the top is read by the chapters inside the parts, and a paper by its sections. Without bookmarks, HoverRead looks for "Chapter 3" or "Part II" headings at the top of pages. The chapter is read with its title and section titles as headings, without running heads ("CHAPTER 3. THE TITLE 45", "Taxation continued") or page numbers. The mini player gets a **contents sidebar**: every chapter, with the sections of the one being read under it. Click a section to carry on from there, or a chapter to read it. When a chapter ends, *Next chapter* reads the next one. ⌃⌥A pages show the contents too. The sidebar button in the mini player's header hides it. Works in Preview and other apps that report the PDF's file to accessibility. Where the app doesn't report it (some browser PDF viewers), ⌃⌥C reads the page instead.
 - **Smart skim (⌃⌥S, or ✦ on the bar for long selections):** the page is split into numbered blocks and a model picks the ones worth reading for a quick summary, answering with block numbers so every passage is the page's own words. The passages are marked in green on the page, read aloud, shown in the mini player with a one-line summary, and can be saved as a lesson or copied as a Markdown note. Picked by **Gemini** by default (the page text is sent to Google; needs your key). Without a key, or if Gemini fails, **Apple Intelligence** on your Mac picks instead, else HoverRead's own picker (no model). For skims that never leave your Mac, choose *On this Mac* or *Apple Intelligence*. Menu → *Smart skim* for the model, the length (a tenth, a fifth or a third of the page) and whether to read aloud.
+- **Automatic skim of blog posts:** menu → *Smart skim → Skim blog posts automatically*. When a page in your browser has settled and looks like a blog post or essay (its address, length and how much of it is prose), HoverRead skims it without a key press and marks the passages worth reading in green, with a one-line summary in the bar. It isn't read aloud; press Speak for that. Each page is skimmed once, nothing starts while you're listening, and search, mail, social, shopping, docs, home and listing pages are never skimmed. After an automatic skim, the menu offers *Don't auto-skim <site>*. At most 10 automatic skims a day use Gemini, so Ask Gemini and Practice keep their share of the free tier; after that they're picked on your Mac. Off by default, because it sends pages to Google without you asking each time.
 - **While listening:** previous/next section and slower/faster buttons in the bar. A speed change carries on from where you are.
 - **Save as audio:** menu → *Save last reading as audio…* writes an .m4a with your voice and pauses, about 10× faster than real time on an M2.
 
@@ -91,7 +94,7 @@ Links: `hoverread://speak?text=…`, `stop`, `review`, `lesson?url=…`, `read-c
 
 ## Privacy
 Speech, card picking, grading by default, scheduling and storage all stay on your Mac. Lessons live in `~/Library/Application Support/HoverRead/review/`, notes in `notes.sqlite` next to it. Only two things can reach the network. Smart skims use Gemini by default; everything else needs you to opt in:
-- **Gemini** Ask Gemini (the passage and your questions, after a one-time notice), smart skim (the page text; Gemini is the default for skims, so switch to *On this Mac* under menu → Smart skim to keep pages local), card writing (the lesson's title and text), grading (the question, its key points and your answer) and the knowledge graph (titles, summaries and key terms).
+- **Gemini** Ask Gemini (the passage and your questions, after a one-time notice), smart skim (the page text, also for automatic skims of blog posts once you turn them on; Gemini is the default for skims, so switch to *On this Mac* under menu → Smart skim to keep pages local), card writing (the lesson's title and text), grading (the question, its key points and your answer) and the knowledge graph (titles, summaries and key terms).
 - **Make a lesson from a link** loads the page you gave it.
 
 ## Requirements
@@ -119,6 +122,7 @@ build/HoverRead.app/Contents/MacOS/HoverRead --self-test   # silent end-to-end s
 .build/debug/HoverRead --export-audio in.txt out.m4a        # "Save as audio" from the command line
 .build/debug/HoverRead --skip-test                          # muted check of section skipping and speed changes
 .build/debug/HoverRead --skim page.txt [gemini|auto|apple|onDevice] [brief|standard|detailed]  # a smart skim of a page
+.build/debug/HoverRead --blog-check <url>...                 # would an automatic skim start on these pages, and why
 .build/debug/HoverRead --chapters book.pdf [n]                # the chapters ⌃⌥C reads, or chapter n's text
 .build/debug/HoverRead --render-transcript /tmp/shots [book.pdf n]  # the transcript mini player as PNGs (with a PDF: chapter n and its contents)
 ```

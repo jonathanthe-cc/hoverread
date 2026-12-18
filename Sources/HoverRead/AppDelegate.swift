@@ -14,6 +14,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// What is being read (or was read last): for saving and copying from the mini player.
     private var reading: CapturedSelection?
     private var skimTask: Task<Void, Never>?
+    private var skimID = 0
+    private let autoSkim = AutoSkimWatcher()
+    /// The site of the last automatic skim, for "Don't auto-skim <site>".
+    private var lastAutoSkimHost: String?
     private var review: ReviewCenter!
     private var practice: PracticeCenter!
     private var notes: NotesCenter!
@@ -58,6 +62,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var skimReadsAloud: Bool {
         get { defaults.object(forKey: "skimReadsAloud") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "skimReadsAloud") }
+    }
+    /// Skim blog posts as soon as they open. Off until turned on: it sends pages to Google without a key press.
+    private var autoSkimEnabled: Bool {
+        get { defaults.bool(forKey: "autoSkim") }
+        set { defaults.set(newValue, forKey: "autoSkim"); newValue ? autoSkim.start() : autoSkim.stop() }
+    }
+    private var autoSkimBlocked: [String] {
+        get { defaults.stringArray(forKey: "autoSkimBlocked") ?? [] }
+        set { defaults.set(newValue, forKey: "autoSkimBlocked") }
+    }
+    /// Automatic skims a day that may use Gemini; after that they use Apple Intelligence or HoverRead's own
+    /// picker, so browsing doesn't use up the free tier that Ask Gemini and Practice need too.
+    private static let autoSkimGeminiPerDay = 10
+    private var autoSkimGeminiToday: Int {
+        get { defaults.string(forKey: "autoSkimDay") == Self.today() ? defaults.integer(forKey: "autoSkimGeminiCount") : 0 }
+        set { defaults.set(Self.today(), forKey: "autoSkimDay"); defaults.set(newValue, forKey: "autoSkimGeminiCount") }
+    }
+    private static func today() -> String {
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f.string(from: Date())
     }
     private var filterMode: FilterMode {
         get { FilterMode(rawValue: defaults.string(forKey: "filterMode") ?? "") ?? .smart }
@@ -148,6 +171,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             MainActor.assumeIsolated { self?.speech.skip(sections: n) }
         }
         monitor.start()
+
+        autoSkim.readFrontArticle = { [weak self] done in
+            guard let self else { return done(nil) }
+            self.monitor.frontArticle(done)
+        }
+        autoSkim.canStart = { [weak self] in
+            guard let self else { return false }
+            return !self.speech.isSpeaking && self.skimTask == nil
+        }
+        autoSkim.isBlocked = { [weak self] host in
+            self?.autoSkimBlocked.contains { host == $0 || host.hasSuffix("." + $0) } ?? false
+        }
+        autoSkim.onBlogPost = { [weak self] sel, _ in self?.skim(sel, automatic: true) }
+        if autoSkimEnabled { autoSkim.start() }
     }
 
     private func handle(_ sel: CapturedSelection, _ trigger: SelectionMonitor.Trigger) {
@@ -245,6 +282,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             clear.indentationLevel = 1
             menu.addItem(clear)
         }
+        if autoSkimEnabled, let host = lastAutoSkimHost {
+            let block = item("Don't auto-skim \(host)", #selector(blockAutoSkimHost))
+            block.indentationLevel = 1
+            menu.addItem(block)
+        }
         let player = item("Show transcript in a mini player", #selector(toggleTranscript))
         player.state = transcript.isEnabled ? .on : .off
         player.toolTip = "A floating window with the text being read in large type. It stays put when you switch tabs or apps."
@@ -297,6 +339,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             sub.addItem(i)
         }
         sub.addItem(.separator())
+        let auto = item("Skim blog posts automatically", #selector(toggleAutoSkim))
+        auto.state = autoSkimEnabled ? .on : .off
+        auto.toolTip = "When a blog post opens in your browser, mark the passages worth reading in green, without a key press. "
+            + "Pages are sent to the model chosen above."
+        sub.addItem(auto)
+        if !autoSkimBlocked.isEmpty {
+            let unblock = item("Auto-skim on every site again (\(autoSkimBlocked.count) off)", #selector(unblockAutoSkim))
+            unblock.indentationLevel = 1
+            unblock.toolTip = autoSkimBlocked.joined(separator: ", ")
+            sub.addItem(unblock)
+        }
         let aloud = item("Read the passages aloud when ready", #selector(toggleSkimAloud))
         aloud.state = skimReadsAloud ? .on : .off
         sub.addItem(aloud)
@@ -309,6 +362,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func clearSkim() { marker.clearSkim() }
     @objc private func toggleSkimAloud() { skimReadsAloud.toggle() }
+    @objc private func blockAutoSkimHost() {
+        guard let host = lastAutoSkimHost else { return }
+        autoSkimBlocked.append(host.hasPrefix("www.") ? String(host.dropFirst(4)) : host)
+        lastAutoSkimHost = nil
+        marker.clearSkim()
+    }
+    @objc private func unblockAutoSkim() { autoSkimBlocked = [] }
+    @objc private func toggleAutoSkim() {
+        if autoSkimEnabled { autoSkimEnabled = false; return }
+        if skimEngine == .gemini || skimEngine == .auto {
+            let alert = NSAlert()
+            alert.messageText = "Skim blog posts automatically?"
+            alert.informativeText = """
+                When a page in your browser looks like a blog post, HoverRead skims it on its own and marks the \
+                passages worth reading in green. Its text is sent to \(skimEngine == .gemini ? "Google (Gemini)" : "the model chosen under Smart skim") \
+                each time, without you pressing a key. Search, mail, social, shopping and docs sites are never skimmed.
+
+                At most \(Self.autoSkimGeminiPerDay) automatic skims a day use Gemini; after that they're picked on your Mac.
+                """
+            alert.addButton(withTitle: "Turn On")
+            alert.addButton(withTitle: "Cancel")
+            NSApp.activate(ignoringOtherApps: true)
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        autoSkimEnabled = true
+    }
     @objc private func chooseSkimEngine(_ sender: NSMenuItem) {
         if let raw = sender.representedObject as? String, let e = SkimEngine(rawValue: raw) { skimEngine = e }
     }
@@ -318,22 +397,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Asks the chosen model which passages of `sel` are worth reading, marks them on the page,
     /// and reads just those (they can then be saved for review or copied as a note).
-    private func skim(_ sel: CapturedSelection) {
+    /// `automatic`: a blog post that just opened (`AutoSkimWatcher`). It isn't read aloud, and after
+    /// `autoSkimGeminiPerDay` of them a day Gemini is left for what you ask for yourself.
+    private func skim(_ sel: CapturedSelection, automatic: Bool = false) {
         guard sel.skim == nil else { return }
         lastSelection = sel
         skimTask?.cancel()
         speech.stop()
         marker.clearSkim()
-        let engine = skimEngine, length = skimLength
+        var engine = skimEngine
+        if automatic, engine == .gemini, autoSkimGeminiToday >= Self.autoSkimGeminiPerDay { engine = .auto }
+        let length = skimLength
         let resolved = engine == .auto && !AppleCardWriter.isAvailable ? SkimEngine.onDevice : engine
+        if automatic { lastAutoSkimHost = sel.url.flatMap { URL(string: $0)?.host?.lowercased() } }
         bar.show(sel)
-        bar.setStatus("Skimming with \(resolved.shortName)…", busy: true)
+        bar.setStatus("\(automatic ? "Blog post. " : "")Skimming with \(resolved.shortName)…", busy: true)
         let title = sel.pageTitle ?? sel.windowTitle
+        skimID += 1
+        let id = skimID
         skimTask = Task { [weak self] in
+            defer { if self?.skimID == id { self?.skimTask = nil } }
             do {
                 let outcome = try await SkimWriter.skim(title: title, text: sel.text, length: length, engine: engine)
                 guard let self, !Task.isCancelled else { return }
-                self.showSkim(outcome, of: sel)
+                if automatic, outcome.engine == .gemini { self.autoSkimGeminiToday += 1 }
+                self.showSkim(outcome, of: sel, automatic: automatic)
             } catch is CancellationError {
             } catch {
                 guard let self, !Task.isCancelled else { return }
@@ -342,7 +430,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func showSkim(_ outcome: SkimWriter.Outcome, of sel: CapturedSelection) {
+    private func showSkim(_ outcome: SkimWriter.Outcome, of sel: CapturedSelection, automatic: Bool = false) {
         let result = outcome.result
         guard !result.passages.isEmpty else { bar.setStatus("Nothing stood out to skim. Read it all instead."); return }
         var skimmed = sel
@@ -356,7 +444,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         bar.show(skimmed)
         bar.setStatus(outcome.note ?? result.summary.map { "In short: \($0)" }
                       ?? "Picked by \(outcome.engine.shortName). Marked in green on the page.")
-        if skimReadsAloud { bar.speak() }
+        if skimReadsAloud, !automatic { bar.speak() }
     }
 
     // MARK: - Notes and Ask Gemini

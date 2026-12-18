@@ -117,6 +117,14 @@ final class SelectionMonitor {
         }
     }
 
+    /// The article of the front window's web page, read off the main thread (for automatic skims).
+    func frontArticle(_ done: @escaping (CapturedSelection?) -> Void) {
+        let reader = reader
+        DispatchQueue.global(qos: .utility).async {
+            if case .selection(let sel) = reader.readFrontArticle() { done(sel) } else { done(nil) }
+        }
+    }
+
     /// Captures the page to skim: the front window's article, else the page or visible text under the pointer.
     func skimPage() {
         guard AXIsProcessTrusted() else { NSSound.beep(); return }

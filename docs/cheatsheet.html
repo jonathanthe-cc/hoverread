@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HoverRead cheatsheet</title>
+<style>
+  @page { size: A4; margin: 12mm 12mm 12mm 12mm; }
+  :root { --ink: #1d2320; --mute: #5d6762; --line: #d9dfdb; --accent: #2f7d55; --soft: #eef5f0; }
+  * { box-sizing: border-box; }
+  body { font: 8.6pt/1.38 -apple-system, "SF Pro Text", "Helvetica Neue", sans-serif; color: var(--ink); margin: 0; }
+  header { display: flex; align-items: baseline; justify-content: space-between; border-bottom: 2px solid var(--accent); padding-bottom: 5px; margin-bottom: 9px; }
+  h1 { font: 600 17pt/1 "New York", Georgia, serif; margin: 0; letter-spacing: -0.2px; }
+  header p { margin: 0; color: var(--mute); font-size: 8pt; }
+  .cols { column-count: 2; column-gap: 9mm; }
+  section { break-inside: avoid; margin: 0 0 9px; }
+  h2 { font: 600 10.5pt/1.2 "New York", Georgia, serif; color: var(--accent); margin: 0 0 3px; padding-bottom: 2px; border-bottom: 1px solid var(--line); }
+  h3 { font-size: 7.6pt; text-transform: uppercase; letter-spacing: 0.6px; color: var(--mute); margin: 6px 0 2px; font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 2px 0; vertical-align: top; border-bottom: 1px solid #eef1ef; }
+  tr:last-child td { border-bottom: 0; }
+  td:first-child { width: 36%; padding-right: 8px; white-space: nowrap; }
+  td.wide { white-space: normal; width: 46%; }
+  kbd { font: 600 7.8pt/1 "SF Mono", Menlo, monospace; background: var(--soft); border: 1px solid #cfe0d5; border-radius: 3px; padding: 1.5px 4px; white-space: nowrap; }
+  code { font: 7.6pt/1.3 "SF Mono", Menlo, monospace; color: #234; }
+  .note { color: var(--mute); font-size: 7.8pt; margin: 3px 0 0; }
+  .new { font-size: 6.8pt; font-weight: 700; color: #fff; background: var(--accent); border-radius: 3px; padding: 0 3px; margin-left: 3px; vertical-align: 1px; }
+  .path { color: var(--mute); }
+  ul.flags { list-style: none; margin: 3px 0 0; padding: 0; }
+  ul.flags li { padding: 2px 0; border-bottom: 1px solid #eef1ef; }
+  ul.flags li span:not(.new) { color: var(--mute); }
+  ul.flags li span:not(.new)::before { content: "– "; }
+  pre { font: 7.4pt/1.35 "SF Mono", Menlo, monospace; background: #f6f8f7; border: 1px solid var(--line); border-radius: 4px; padding: 5px 6px; margin: 3px 0 0; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>HoverRead cheatsheet</h1>
+  <p>Keys, menu commands, links and API · v0.3 with Practice M2 · December 2026</p>
+</header>
+
+<div class="cols">
+
+<section>
+  <h2>Global keys</h2>
+  <table>
+    <tr><td><kbd>⌥⌘R</kbd></td><td>Read the selection now (⌘C fallback for apps like Zed). Without Accessibility: read the clipboard</td></tr>
+    <tr><td><kbd>⌃⌥A</kbd></td><td>Read the PDF page, or web page section, under the pointer</td></tr>
+    <tr><td><kbd>⌃⌥C</kbd></td><td>Read the PDF chapter under the pointer, with the book's contents in the mini player</td></tr>
+    <tr><td><kbd>⌃⌥W</kbd></td><td>Read the whole article of the front web page (no menus, ads, comments)</td></tr>
+    <tr><td><kbd>⌃⌥S</kbd></td><td>Smart skim of the front page: passages worth reading, marked in green and read aloud</td></tr>
+    <tr><td><kbd>⌃⌥[</kbd> <kbd>⌃⌥]</kbd></td><td>While listening: previous / next section</td></tr>
+    <tr><td><kbd>Esc</kbd></td><td>Stop speaking, cancel a skim, clear skim highlights</td></tr>
+    <tr><td><kbd>⌘A</kbd> / <kbd>⌃A</kbd></td><td>Select All shows the bar; on web pages it reads only the article</td></tr>
+    <tr><td>Highlight, or rest on one</td><td>Shows the action bar</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>Action bar</h2>
+  <table>
+    <tr><td>Speak</td><td>Read the selection aloud</td></tr>
+    <tr><td>‹ voice ›</td><td>Switch voice</td></tr>
+    <tr><td>Cards</td><td>Save for review as a lesson</td></tr>
+    <tr><td>Note</td><td>Add to Notes, with app, title, address and time</td></tr>
+    <tr><td>Speech bubble</td><td>Ask Gemini about the passage</td></tr>
+    <tr><td>✦</td><td>Smart skim of a long selection (200+ words)</td></tr>
+    <tr><td><kbd>&lt;/&gt;</kbd></td><td>Make a Python or Go practice exercise from the passage</td></tr>
+    <tr><td>While listening</td><td>Previous / next section, slower / faster</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>Smart skim</h2>
+  <table>
+    <tr><td><kbd>⌃⌥S</kbd> or ✦</td><td>Skim now. Gemini picks by default; Apple Intelligence or on-device as fallback</td></tr>
+    <tr><td class="wide">Skim blog posts automatically<span class="new">NEW</span></td><td>A blog post or essay that opens in your browser is skimmed on its own and marked in green, with a summary. Not read aloud</td></tr>
+    <tr><td class="wide">Don't auto-skim &lt;site&gt;</td><td>Shown after an automatic skim. <em>Auto-skim on every site again</em> undoes it</td></tr>
+    <tr><td>Length</td><td>Brief (a tenth), Standard (a fifth), Detailed (a third)</td></tr>
+    <tr><td class="wide">Read the passages aloud when ready</td><td>For skims you start yourself</td></tr>
+  </table>
+  <p class="note">All under menu → Smart skim. Automatic skims: once per page, never while you're listening, never on search, mail, social, shopping, docs, home or listing pages. At most 10 a day use Gemini; after that they're picked on your Mac.</p>
+</section>
+
+<section>
+  <h2>Menu bar: reading</h2>
+  <table>
+    <tr><td>Stop speaking</td><td><kbd>⌘.</kbd> while the menu is open</td></tr>
+    <tr><td>Speak last selection</td><td>Read it again</td></tr>
+    <tr><td>Read clipboard</td><td>Clipboard mode, without Accessibility</td></tr>
+    <tr><td class="wide">Save last reading as audio…</td><td>Writes an .m4a, about 10× faster than real time</td></tr>
+    <tr><td class="wide">Make a lesson from a link…</td><td>Loads the page out of sight and takes the article</td></tr>
+    <tr><td>Voices · Delivery · Speed</td><td>107 voices, Steady/Natural/Expressive, four speeds</td></tr>
+    <tr><td>Tables · Pauses · Speech filter</td><td>How tables, pauses and symbols are read</td></tr>
+    <tr><td class="wide">Highlight what's being read</td><td>Marker on the page; <em>Scroll web pages to follow along</em></td></tr>
+    <tr><td class="wide">Show transcript in a mini player</td><td>Floating large-type transcript, A−/A+, contents sidebar for PDFs</td></tr>
+    <tr><td>Show actions on hover</td><td>Bar when resting on a highlight</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>Menu bar: learning</h2>
+  <table>
+    <tr><td>Review lessons…</td><td>Due cards, mixed across lessons (FSRS)</td></tr>
+    <tr><td>Review settings</td><td>Who writes cards, reminders, sound, lessons from listening</td></tr>
+    <tr><td>Practice… (n due)</td><td>Exercises, sessions of 10/20/30 minutes</td></tr>
+    <tr><td>Open Notes…</td><td>Saved passages, search, tags, export</td></tr>
+    <tr><td class="wide">Add last selection to Notes</td><td></td></tr>
+    <tr><td class="wide">Ask Gemini about last selection…</td><td></td></tr>
+    <tr><td>Ask Gemini settings</td><td>API key…, Model…</td></tr>
+    <tr><td>Obsidian</td><td>Sync lessons to a vault, build knowledge graph</td></tr>
+    <tr><td>Local API</td><td>Allow local apps, Copy token, example curl, new token</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>Inside the windows</h2>
+  <h3>Review</h3>
+  <table>
+    <tr><td><kbd>1</kbd>–<kbd>5</kbd></td><td>Choose an option (multiple choice)</td></tr>
+    <tr><td><kbd>⌘↩</kbd></td><td>Check your own-words answer</td></tr>
+    <tr><td><kbd>↩</kbd></td><td>Continue / Done</td></tr>
+  </table>
+  <h3>Practice</h3>
+  <table>
+    <tr><td><kbd>⌘↩</kbd></td><td>Run the tests (also in the editor); Check an explanation or recall answer; Save a reflection</td></tr>
+    <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></td><td>Confidence: Guessing, Fairly sure, Sure</td></tr>
+    <tr><td><kbd>↩</kbd></td><td>Next / Done; Back to the exercise</td></tr>
+    <tr><td><kbd>Esc</kbd></td><td>Skip the reflection</td></tr>
+    <tr><td>Explain my mistake</td><td>A nudge after a failed run, never the fix</td></tr>
+    <tr><td>Teacher</td><td>Optional column: explains ideas, no answers or hints</td></tr>
+  </table>
+  <h3>Notes · Ask Gemini</h3>
+  <table>
+    <tr><td><kbd>⌘S</kbd></td><td>Save an edited note</td></tr>
+    <tr><td><kbd>⌘Z</kbd></td><td>Bring back a deleted note</td></tr>
+    <tr><td><kbd>⌘↩</kbd></td><td>Send a question to Gemini</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>Links (Shortcuts, Raycast)</h2>
+  <table>
+    <tr><td><code>hoverread://speak?text=…</code></td><td>Read the text aloud</td></tr>
+    <tr><td><code>hoverread://stop</code></td><td>Stop speaking</td></tr>
+    <tr><td><code>hoverread://review</code></td><td>Open Review (<code>?start</code> to begin)</td></tr>
+    <tr><td><code>hoverread://lesson?url=…</code></td><td>Make a lesson from a link</td></tr>
+    <tr><td><code>hoverread://read-clipboard</code></td><td>Read the clipboard</td></tr>
+    <tr><td><code>hoverread://notes</code></td><td>Open Notes</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>Local API <span class="path">127.0.0.1:47823, token needed</span></h2>
+  <table>
+    <tr><td><code>GET /v1/status</code></td><td>Speaking, lessons, due and practice counts</td></tr>
+    <tr><td><code>POST /v1/speak</code></td><td><code>{"text": "…"}</code></td></tr>
+    <tr><td><code>POST /v1/stop</code></td><td>Stop speaking</td></tr>
+    <tr><td><code>POST /v1/read-article</code></td><td>Like <kbd>⌃⌥W</kbd></td></tr>
+    <tr><td><code>GET /v1/lessons</code></td><td>Lessons, summaries, due dates</td></tr>
+    <tr><td><code>POST /v1/lessons</code></td><td><code>{"url"}</code> or <code>{"text", "title"}</code></td></tr>
+    <tr><td><code>POST /v1/practice</code></td><td><code>{"text", "title", "url"}</code>: an exercise</td></tr>
+  </table>
+  <pre>curl -X POST http://127.0.0.1:47823/v1/speak \
+  -H "Authorization: Bearer &lt;token&gt;" -d '{"text":"Hello"}'</pre>
+</section>
+
+<section>
+  <h2>Build and developer commands</h2>
+  <pre>scripts/build-app.sh       # build and sign the app
+swift run HoverReadChecks  # fixture checks
+scripts/fetch-voices.sh    # the 107 voices</pre>
+  <p class="note">Flags for <code>.build/debug/HoverRead</code> (or the app's binary):</p>
+  <ul class="flags">
+    <li><code>--self-test</code> <span>Silent speech check</span></li>
+    <li><code>--skim page.txt [engine] [length]</code> <span>A smart skim</span></li>
+    <li><code>--blog-check &lt;url&gt;…</code><span class="new">NEW</span> <span>Would an automatic skim start, and why</span></li>
+    <li><code>--read-link &lt;url&gt; out.txt</code> <span>The article behind a link</span></li>
+    <li><code>--chapters book.pdf [n]</code> <span>Chapters ⌃⌥C reads</span></li>
+    <li><code>--export-audio in.txt out.m4a</code> <span>Save as audio</span></li>
+    <li><code>--ask-gemini passage.txt "q"</code> <span>Stream an answer</span></li>
+    <li><code>--review-gemini · --review-apple page.txt</code> <span>Cards and a grade</span></li>
+    <li><code>--obsidian-export &lt;vault&gt; [--graph]</code> <span>Write lesson notes</span></li>
+    <li><code>--render-review · --render-notes · --render-transcript &lt;dir&gt;</code> <span>Screens as PNGs</span></li>
+    <li><code>--skip-test</code> <span>Section skipping and speed</span></li>
+    <li><code>--practice-setup</code> <span>Private Python with numpy, pandas</span></li>
+    <li><code>--practice passage.txt [python|go]</code> <span>One exercise, checked offline</span></li>
+    <li><code>--practice-set passages.json out/</code> <span>A whole set</span></li>
+    <li><code>--practice-demo a.json [--auto | --session] dir/</code> <span>Walk the window, with pictures</span></li>
+  </ul>
+</section>
+
+</div>
+</body>
+</html>
