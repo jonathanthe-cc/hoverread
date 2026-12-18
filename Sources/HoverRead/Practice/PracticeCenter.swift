@@ -7,11 +7,16 @@ import HoverReadCore
 @MainActor
 final class PracticeCenter: ObservableObject {
     @Published private(set) var exercises: [PracticeExercise] = []
+    /// Session reflections (L6), newest last. Never sent anywhere (L6.3).
+    @Published private(set) var reflections: [PracticeReflection] = []
     /// Called after exercises change (the menu's due count).
     var onChange: (() -> Void)?
+    /// Called with each saved reflection, which also goes to HoverRead's Notes (L6.3).
+    var onReflection: ((PracticeReflection) -> Void)?
 
     private let defaults = UserDefaults.standard
     private let file: URL
+    private let reflectionsFile: URL
     private let toast = PracticeToast()
     private lazy var window = PracticeWindowController(center: self)
 
@@ -36,8 +41,10 @@ final class PracticeCenter: ObservableObject {
 
     init() {
         file = PracticeFolders.root.appendingPathComponent("exercises.json")
+        reflectionsFile = PracticeFolders.root.appendingPathComponent("reflections.json")
         try? FileManager.default.createDirectory(at: PracticeFolders.root, withIntermediateDirectories: true)
         load()
+        reflections = Self.read([PracticeReflection].self, from: reflectionsFile) ?? []
         // Exercises that were being made when HoverRead quit won't arrive.
         for i in exercises.indices where exercises[i].state == .making {
             exercises[i].state = .failed("HoverRead was closed while this was being made.")
@@ -50,6 +57,8 @@ final class PracticeCenter: ObservableObject {
         let now = Date()
         return visible.filter { $0.isDue(at: now) }.sorted { ($0.schedule?.due ?? $0.createdAt) < ($1.schedule?.due ?? $1.createdAt) }
     }
+    /// Everything due, why-questions included: the menu's and the API's count.
+    var dueCount: Int { SessionPlan.dueItems(visible, at: Date()).count }
     var making: [PracticeExercise] { visible.filter { $0.state == .making } }
     var failed: [PracticeExercise] { visible.filter { if case .failed = $0.state { return true } else { return false } } }
     var later: [PracticeExercise] {
@@ -87,15 +96,17 @@ final class PracticeCenter: ObservableObject {
 
     private func build(_ id: UUID) {
         guard let ex = exercise(id) else { return }
-        let model = exerciseModel, language = defaultLanguage
+        let model = exerciseModel
+        let language = ex.variantOf.flatMap { exercise($0)?.spec?.language } ?? defaultLanguage
         Task {
             let state: PracticeExercise.State
             var spec: PracticeSpec?
             var blanks: [Int] = []
+            var bugs: [Int] = []
             do {
                 let (outcome, _) = try await ChallengeMaker.make(passage: ex.passage, title: ex.sourceTitle, defaultLanguage: language, model: model)
                 switch outcome {
-                case .exercise(let s, let check): state = .ready; spec = s; blanks = check.goodBlanks
+                case .exercise(let s, let check): state = .ready; spec = s; blanks = check.goodBlanks; bugs = check.goodBugs
                 case .notCodeable(let why): state = .failed("There's nothing in this passage to program. " + why)
                 case .dropped: state = .failed("Couldn't make a reliable exercise from this; try a longer passage.")
                 }
@@ -113,8 +124,11 @@ final class PracticeCenter: ObservableObject {
             exercises[i].state = state
             exercises[i].spec = spec
             exercises[i].goodBlanks = blanks
+            exercises[i].goodBugs = bugs
             save()
-            if let spec {
+            if let spec, ex.variantOf != nil {
+                toast.show(id: id, title: "A harder exercise is ready", detail: "\(spec.title) · \(spec.language.name)", canStart: true)
+            } else if let spec {
                 toast.show(id: id, title: "Exercise ready", detail: "\(spec.title) · \(spec.language.name)", canStart: true)
             } else if case .failed(let why) = state {
                 toast.show(id: id, title: "Couldn't make an exercise", detail: why, canStart: false)
@@ -148,7 +162,18 @@ final class PracticeCenter: ObservableObject {
     func finish(_ id: UUID, attempt: PracticeAttempt) -> PracticeExercise.Outcome? {
         guard let i = exercises.firstIndex(where: { $0.id == id }) else { return nil }
         let outcome = exercises[i].finish(attempt, at: Date())
+        let ex = exercises[i]
         save()
+        // At the top of the ladder, a harder version is made in the background (R5.4).
+        if ex.level == PracticeExercise.maxLevel, !ex.harderRequested, let spec = ex.spec, GeminiClient.apiKey() != nil {
+            exercises[i].harderRequested = true
+            var variant = PracticeExercise(createdAt: Date(), passage: PracticeWriter.harderPassage(original: ex.passage, solved: spec),
+                                           sourceTitle: ex.sourceTitle, sourceURL: ex.sourceURL)
+            variant.variantOf = ex.id
+            exercises.append(variant)
+            save()
+            build(variant.id)
+        }
         return outcome
     }
 
@@ -171,6 +196,49 @@ final class PracticeCenter: ObservableObject {
         } catch {
             return "The teacher couldn't answer: \(error.localizedDescription)"
         }
+    }
+
+    /// A tracing question: runs the reference and each bug, and keeps the call whose wrong answers are most varied.
+    func traceQuestion(_ ex: PracticeExercise, seed: Int) async -> TraceQuestion? {
+        guard let spec = ex.spec else { return nil }
+        func outputs(_ code: String) async -> [String?] {
+            guard case .success(let r) = await run(spec, code: code, seeds: []) else { return [] }
+            return spec.tests.map { t in r.tests.first { $0.name == t.name }.flatMap { $0.error == nil ? $0.actual : nil } }
+        }
+        let right = await outputs(spec.reference)
+        var wrong: [[String?]] = []
+        for b in ex.goodBugs { if let code = spec.withBug(b) { wrong.append(await outputs(code)) } }
+        return TraceQuestion.make(calls: spec.tests.map(\.call), outputs: right, bugOutputs: wrong, seed: UInt64(seed))
+    }
+
+    /// "Explain my mistake" (R4.5): a nudge on the fast model. Sent: the task, your code and the failing output.
+    func explainMistake(_ spec: PracticeSpec, code: String, result: RunResult) async -> String {
+        let body = PracticeMistake.request(spec: spec, code: code, failures: PracticeMistake.failures(result), model: teacherModel)
+        do {
+            let data = try await GeminiClient.generate(body, model: teacherModel)
+            guard let text = PracticeTeacher.text(from: data) else { return "No answer came back. Try again." }
+            return PracticeTeacher.guarded(text, spec: spec, solved: true, learnerSaid: "")
+        } catch {
+            return "Couldn't ask Gemini: \(error.localizedDescription)"
+        }
+    }
+
+    func saveReflection(_ r: PracticeReflection) {
+        reflections.append(r)
+        Self.write(reflections, to: reflectionsFile)
+        onReflection?(r)
+    }
+
+    var lastChange: String? { PracticeReflection.lastChange(reflections) }
+    var calibration: [Calibration.Line] { Calibration.lines(exercises.flatMap(\.attempts)) }
+    var areas: [String] { Array(Set(visible.compactMap { $0.spec?.area })).sorted() }
+
+    /// A session of about `minutes` from what's due (R4.6, L3).
+    func plan(minutes: Int, focus: String?) -> SessionPlan {
+        let now = Date()
+        let ready = visible.filter(\.isReady)
+        return SessionPlan.build(from: SessionPlan.dueItems(ready, at: now), minutes: minutes, focus: focus,
+                                 newIDs: Set(ready.filter(\.isNew).map(\.id)))
     }
 
     /// Hides a bad exercise; its spec stays on disk for prompt tuning (R2.5).
@@ -197,6 +265,14 @@ final class PracticeCenter: ObservableObject {
     }
 
     var openSession: PracticeSession? { window.session }
+    var windowState: PracticeWindowState? { window.windowState }
+
+    /// For the developer demo: change an exercise in place.
+    func debugEdit(_ id: UUID, _ change: (inout PracticeExercise) -> Void) {
+        guard let i = exercises.firstIndex(where: { $0.id == id }) else { return }
+        change(&exercises[i])
+        save()
+    }
     var windowNumber: Int? { window.windowNumber }
 
     // MARK: - Window
@@ -206,6 +282,20 @@ final class PracticeCenter: ObservableObject {
     }
 
     // MARK: - Storage
+
+    private static func read<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(type, from: data)
+    }
+
+    private static func write<T: Encodable>(_ value: T, to url: URL) {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(value) { try? data.write(to: url, options: .atomic) }
+    }
 
     private func load() {
         guard let data = try? Data(contentsOf: file) else { return }

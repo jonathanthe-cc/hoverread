@@ -125,9 +125,9 @@ build/HoverRead.app/Contents/MacOS/HoverRead --self-test   # silent end-to-end s
 
 ### Practice (in progress)
 
-Select a passage about Python or Go and press **</>** in the action bar. HoverRead asks Gemini for an exercise in the background (about 2 minutes), runs it in a sandbox to check it works, and shows a card when it's ready. In the Practice window (menu: **Practice…**) you write the answer from memory, say how sure you are, run the tests on your Mac, and explain why it works. Hints open after your first try. An optional **Teacher** column explains ideas without giving answers or hints. Exercises come back the next day and later, as new problems with new data.
+Select a passage about Python or Go and press **</>** in the action bar. HoverRead asks Gemini for an exercise in the background (about 2 minutes), runs it in a sandbox to check it works, and shows a card when it's ready. In the Practice window (menu: **Practice…**) you write the answer from memory, say how sure you are, run the tests on your Mac, and explain why it works. Hints open after your first try. An optional **Teacher** column explains ideas without giving answers or hints. Exercises come back the next day and later, as new problems with new data, then as find-the-bug, what-does-it-return and harder versions as you improve. **Start a session** mixes what's due into 10, 20 or 30 minutes, and ends with three short questions about how it went (they stay on your Mac). After a failed run, **Explain my mistake** gives a nudge, never the fix.
 
-What Practice sends to Google: the passage, your explanations (for grading), and your questions to the teacher with the exercise's task. Your code, confidence and scores stay on the Mac. Go exercises need the official Go toolchain; Python ones install a private Python with numpy and pandas on first use (about 200 MB, needs `uv`).
+What Practice sends to Google: the passage, your explanations (for grading), your questions to the teacher with the exercise's task, and your code with its failing tests when you press Explain my mistake. Otherwise your code stays on the Mac, and so do your confidence, scores and reflections. Go exercises need the official Go toolchain; Python ones install a private Python with numpy and pandas on first use (about 200 MB, needs `uv`).
 
 Developer commands:
 

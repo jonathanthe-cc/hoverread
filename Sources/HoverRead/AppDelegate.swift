@@ -81,6 +81,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         practice = PracticeCenter()
+        practice.onReflection = { [weak self] r in
+            let f = DateFormatter()
+            f.dateFormat = "EEE d MMM, HH:mm"
+            self?.notes.add(text: r.noteText, title: "Practice reflection, \(f.string(from: r.date))", tags: ["reflection"])
+        }
         bar.onPractice = { [weak self] sel in self?.startPractice(text: sel.text, title: sel.pageTitle ?? sel.windowTitle, url: sel.url) ?? "" }
         bar.onSpeak = { [weak self] sel in
             self?.reading = sel
@@ -207,7 +212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let reviewItem = item(dueCount > 0 ? "Review lessons… (\(dueCount) due)" : "Review lessons…", #selector(openReview))
         reviewItem.image = NSImage(systemSymbolName: "rectangle.stack", accessibilityDescription: nil)
         menu.addItem(reviewItem)
-        let practiceDue = practice.due.count
+        let practiceDue = practice.dueCount
         let practiceItem = item(practiceDue > 0 ? "Practice… (\(practiceDue) due)" : "Practice…", #selector(openPractice))
         practiceItem.image = NSImage(systemSymbolName: "chevron.left.forwardslash.chevron.right", accessibilityDescription: nil)
         menu.addItem(practiceItem)
@@ -768,7 +773,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch (r.method, r.path) {
         case ("GET", "/v1/status"):
             return (200, ["speaking": speech.isSpeaking, "lessons": review.lessons.count, "due": review.due.count, "notes": notes.total,
-                          "practiceDue": practice.due.count, "practiceMaking": practice.making.count,
+                          "practiceDue": practice.dueCount, "practiceMaking": practice.making.count,
                           "accessibility": AXIsProcessTrusted()])
         case ("POST", "/v1/speak"):
             guard let text = r.json?["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
