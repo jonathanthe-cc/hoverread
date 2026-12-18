@@ -18,6 +18,7 @@ cp vendor/ptts "$APP/Contents/MacOS/ptts"
 cp Resources/Info.plist "$APP/Contents/"
 mkdir -p "$APP/Contents/Resources"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/"
+cp -R Resources/editor "$APP/Contents/Resources/editor" # CodeMirror for Practice (built from Tools/editor)
 
 IDENTITY="${CODESIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development/ {print $2; exit}')}"
 IDENTITY="${IDENTITY:--}"

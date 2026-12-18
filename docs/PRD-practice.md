@@ -2,236 +2,316 @@
 
 | | |
 |---|---|
-| Status | Draft v0.3 (2026-12-17), not built. v0.3: Go needs the official toolchain, TypeScript type errors block running, one global default language. v0.2: swappable model provider (Gemini first), pluggable language runners (TypeScript first, then Go; Python and SQL later), Practice as its own session next to Review, mixed-topic tuning set. |
-| Parent | [PRD.md](../PRD.md); builds on [PRD-review.md](PRD-review.md). Replaces [PRD-listen.md](PRD-listen.md) as the next track (that one is shelved). |
+| Status | Draft v0.5 (2026-12-17). Practice isn't built; the first Review changes (§3.3) are. **v0.5:** Go joins Python in the first release. **v0.4:** seven learning principles now decide how Practice and Review work (§3); Python first; smaller first release. v0.3: TypeScript type errors block running, Go needs the official toolchain. v0.2: swappable model provider, pluggable language runners, Practice as its own session next to Review. |
+| Builds on | [PRD-review.md](PRD-review.md) |
 | Platform | macOS 15+ on Apple silicon |
 
 ## 1. Summary
 
-HoverRead turns what a developer reads into evidence that they can **use** it. Highlight a paragraph about `groupby()` anywhere on screen and choose **Practice**: HoverRead writes a small coding challenge from it ("Aggregate sales by region"), runs your code against tests on the Mac, and later brings the concept back as a different exercise: complete a missing line, fix a bug, predict an output, write it from scratch, explain it, solve a harder variant.
+HoverRead turns what you read into things you can **recall and use**. Highlight a paragraph about `groupby()` anywhere on screen and choose **Practice**: the passage is put away, and you get a small problem to solve in Python or Go. You try it before being shown how, say how sure you are, and run it against tests on your Mac. Then you explain the idea in your own words. Days later it comes back as a different problem, mixed in with other topics and without saying which concept it needs.
 
-Each activity collects a different kind of evidence, and the skill view shows which you have for each concept:
+Rereading, highlighting and cramming feel productive because the material becomes familiar, but familiarity isn't recall. HoverRead already makes reading easier; Practice is the part that makes it stick.
 
-| Activity | Evidence collected |
+## 2. What decides the design
+
+1. **The learning principles come first (§3).** When a feature is more comfortable but teaches less (showing the passage, a worked example up front, rating yourself), the principle wins.
+2. **One verified challenge, many exercises.** The model writes one **spec**: setup data, a reference solution, tests, the lines worth blanking and candidate bugs. HoverRead **runs** the reference against the tests before showing anything and discards specs that fail. Completion, debugging and tracing exercises are derived from that spec and checked by running them, so the model isn't trusted to be right (R2).
+3. **Python and Go from the start.** Python is the language the reader uses most; Go is the one they want to learn. Both run as separate sandboxed processes behind one interface (R3), so neither needs a bundled compiler. Two languages also test early that specs and exercises don't depend on one.
+4. **Small first release.** One challenge, solved through the full learning loop, then spaced and mixed sessions. Skills view, more languages, diagrams and interviews wait until Practice is used regularly (§9).
+5. **Reuse what exists.** FSRS (`ReviewSchedule`), the own-words grader, Ask Gemini's Explain, the local API and the Obsidian sync are already in the app.
+
+## 3. Learning principles
+
+Each principle is a rule the app follows, not advice shown to the reader.
+
+| Principle | What it means here | Requirements |
+|---|---|---|
+| **Retrieval** (the most important) | You answer from memory. The passage is hidden while you work, and looking at it counts as help. | L1 |
+| **Spacing** | Nothing counts as learned on the day you read it. Reviews come back after a gap, and repeating early earns little. | L2 |
+| **Interleaving** | Sessions mix concepts and exercise types, and don't say which concept a problem needs. | L3 |
+| **Elaboration** | After solving, you explain why it works and connect it to something you already know. | L4 |
+| **Generation** | You try before being shown how. Getting the first try wrong is expected and costs nothing. | L5 |
+| **Reflection** | A session ends with what went well, what didn't and what you'd change. The next session starts with that. | L6 |
+| **Calibration** | You say how sure you are *before* seeing the result. Tests decide what you know, not your own rating. | L7 |
+
+### 3.1 The loop for one exercise
+
+```
+ passage hidden ─► 1 Try ─► 2 How sure? ─► 3 Run the tests ─┬─ pass ─► 5 Explain why ─► 6 Compare solutions ─► comes back after a gap
+   (retrieval)   (generation) (calibration)   (calibration)  │         (elaboration)                         (spacing)
+                    ▲                                        │
+                    └──────────── 4 Hint, then try again ◄───┘ fail
+```
+
+A session is several of these, mixed across concepts (interleaving), and ends with a short reflection.
+
+### 3.2 Rules
+
+| ID | Requirement |
 |---|---|
-| Reading | Exposure to a concept |
-| Flashcards | Recall |
-| Teach-back | Conceptual understanding |
-| Code completion | Implementation |
-| Debugging | Diagnostic reasoning |
-| Code tracing | Execution understanding |
-| Coding problems | Problem solving |
-| Interview simulation | Communication and technical readiness |
+| **L1 Retrieval** | |
+| L1.1 | The passage, its page link and the lesson summary are hidden from the moment an exercise opens until it is solved or given up. **Peek at the passage** is available after a first try and counts as a hint. |
+| L1.2 | A reviewed exercise starts from an empty answer, never from your previous solution. Earlier solutions appear only afterwards, next to the reference. |
+| L1.3 | Every session includes recall without code as well: at least one own-words or fill-in question when one is due. |
+| **L2 Spacing** | |
+| L2.1 | Practising on the day you first meet a concept is logged but doesn't start its schedule. The first scheduled exercise is due the **next day** (the rule Review already uses), and FSRS spreads it out from there. |
+| L2.2 | Repeating something less than a day after its last review barely changes its strength (already true in `ReviewSchedule`). The window says so: "Too soon to count for much. It's due Thursday." |
+| L2.3 | No "practise everything now" button, and no streaks or counts that reward cramming. |
+| **L3 Interleaving** | |
+| L3.1 | Within a session, no two exercises in a row use the same concept or, when there is a choice, the same exercise type. Concepts that are easy to confuse (`merge` / `join` / `concat`) are placed close together on purpose. |
+| L3.2 | **The exercise doesn't name its concept.** The title and task describe the problem ("Total sales by region"), never the tool ("Use groupby"). The app checks the title, task, visible tests and starter code for the concept's name and aliases, and asks the model for a rewrite when they leak. The concept is shown after the answer. The first hint names the approach. |
+| L3.3 | Choosing a focus ("Practise joins", the weakest concepts, an interview area) still mixes in other due concepts, at least one exercise in three. If only one concept is due, the session is short and says why. |
+| **L4 Elaboration** | |
+| L4.1 | After passing, one short question: why the approach works, when it would be the wrong choice, or how it relates to a concept you already practised ("How is this different from `pivot_table`?"). One or two sentences, graded by the existing own-words grader. |
+| L4.2 | The related concept is one you have practised before, so new ideas attach to known ones. With none yet, the question asks for an example from your own work. |
+| L4.3 | It can be skipped. Skips are recorded, and the question comes back at the concept's next review. |
+| **L5 Generation** | |
+| L5.1 | A first meeting starts with **your own attempt from scratch**, not a completion exercise, an explanation or an example. |
+| L5.2 | Hints and "Show solution" unlock after one real try: a run, or one line on what you would attempt. "I have no idea" is an acceptable line, so nobody gets stuck. |
+| L5.3 | Failing a first meeting lowers no score. After two failed runs, HoverRead offers the same problem as **completion** (most of the solution, with the key lines blank). |
+| L5.4 | "Show solution" is followed by writing it again from memory with the solution hidden. It is still logged as not solved. |
+| **L6 Reflection** | |
+| L6.1 | A session ends with three short fields: **What went well? What didn't? What will you change next time?** They sit next to the facts: what you solved, where you needed hints, and where you were sure but wrong. All are optional; leaving all three empty takes one key. |
+| L6.2 | The next session opens with your last "what will you change" line. |
+| L6.3 | Reflections stay on the Mac and go to Obsidian when sync is on. They are never sent to a model. |
+| **L7 Calibration** | |
+| L7.1 | Before the first run of each exercise, and before checking a Review card, you pick **Guessing / Fairly sure / Sure** (one key). |
+| L7.2 | The result shows both: "You were sure. 2 of 6 tests failed." **Sure but wrong** brings the concept back sooner and puts it first among weak spots. |
+| L7.3 | There is no "how hard was that?" rating for code. The schedule uses test results and hints only. |
+| L7.4 | After 10 or more answers, HoverRead shows how well your confidence matches your results: "When you said *Sure*, you were right 14 of 20 times." |
 
-## 2. Critique of the plan, and what changes because of it
+### 3.3 Changes to the existing Review
 
-The direction is right: "turn anything into a coding challenge" is HoverRead's most distinctive possible feature, and it makes global selection much more valuable. Six adjustments make it buildable and trustworthy:
+Review already does retrieval (fill-in, multiple choice, own words) and spacing (FSRS, first review the next day). Three things in it worked against these principles:
 
-1. **One verified challenge, many exercises.** Generating five exercises independently with an LLM gives five chances to be wrong (a test that fails on the correct answer, a "bug" that isn't one, a tracing answer the model guessed). Instead the model writes **one challenge spec**: setup data, a reference solution, tests, the lines worth blanking and a few candidate bugs. HoverRead **runs** the reference against the tests before showing anything, and discards specs that fail. Every other exercise is **derived** from that verified spec and checked by running it: completion = blank the marked lines of the reference; debugging = a candidate bug that the tests really catch; tracing = run the reference and ask for its real output; harder variant = a second spec built on the first. Only teach-back and interview questions are graded by a model. This is the core design decision (R2). Because the derivation is verified by execution rather than by parsing, it works the same in every language.
-2. **Code execution decides the architecture, so it is pluggable per language.** Generated code is untrusted and must run offline, fast and without setup. Each language is a **runner** behind one interface (R3). **TypeScript first**: JavaScriptCore is built into macOS, so it runs in-process with a bundled TypeScript compiler, no download, no toolchain, and type errors become useful feedback. **Go second**: the local `go` toolchain when installed, run under `sandbox-exec` (this Mac has none yet; HoverRead offers the install). **SQL after**, on the SQLite that ships with macOS. **Python** (Pyodide in a web view, for pandas-style docs) is a later runner, not the foundation. The exercise language follows the passage: TypeScript docs give TypeScript exercises; a language-neutral passage (an algorithm, a concept) uses your preferred language.
-3. **Don't treat the five MVP blocks as one release.** Ship the challenge loop end to end for **TypeScript first** (generate → solve → run → hints → review), then add the derived exercise kinds, then skill tracking, then Go and SQL, then interviews. Interview simulation is the biggest and least verifiable; it comes last and stays basic.
-4. **"Practice" and "Generate coding challenge" are the same button.** The bar gets **Practice**, which starts at the right rung of the ladder for that concept (a first meeting starts with completion; a mastered concept gets a harder problem). Concepts are saved by any Practice, so "Save concept" can be the existing cards button. **Practice is its own session, next to Review**: Review stays the quick card session; Practice is the longer coding session with its own window, menu item and due count. Both share the same concepts and evidence.
-5. **The unit changes from "lesson" to "concept".** Skill tracking needs a stable identity ("TypeScript · Array.reduce"), not a page. Lessons stay as sources; concepts link to them, and the knowledge graph already names concepts. Each concept keeps evidence per activity, and FSRS schedules each **(concept, activity)** pair, so recall can be strong while implementation is weak.
-6. **Diagrams belong in Explain and teach-back**, where they help most: Explain answers with text plus a Mermaid diagram when the concept is a process, flow or structure; teach-back can ask you to order or label one. (From the earlier discussion; not in the MVP list, so it is scoped small here.)
+| ID | Before | Now (built) |
+|---|---|---|
+| L8.1 | A session goes lesson by lesson, so all cards about one page come together. | Cards of due lessons are mixed, two or three lessons at a time, never two in a row from the same lesson while others have cards left. A lesson is scored when its last card is answered, so leaving a long session keeps the lessons already finished. The page's name is hidden when it contains the answer. |
+| L8.2 | Lesson tiles on Home show the summary, even when the lesson is due. | The summary of a due lesson is hidden until it is reviewed. |
+| L8.3 | "From your reading today" shows passages to reread. | "Do you remember?" shows sentences with the key term blanked; click to reveal. Lessons due now are left out, so the strip doesn't give away their answers. |
 
-Two consequences to accept up front:
-- **A strong model is required** for challenge generation; Apple's on-device model is not reliable at writing code with tests. **Gemini only for now**, but every model call goes through one provider interface (R8), so another provider is one adapter plus its API key. Without a key, Practice offers flashcards and teach-back only.
-- **Verbal answers in interviews need speech input.** That brings back speech recognition, but in a much smaller form than Listen Along: push-to-talk on your own microphone, short answers, Apple's on-device recognizer or Parakeet. Deferred to M5.
+Still to come (M3b): Review cards get the confidence keys (L7.1), and Review sessions end with the reflection (L6.1).
 
-## 3. Goals and non-goals
+## 4. Goals and non-goals
 
 ### Goals
-1. From any selection, a runnable, verified coding exercise in under 15 s.
-2. Grade code objectively (tests), and explanations with a rubric.
-3. Bring concepts back as different activities over time, so you build every kind of evidence, not just recall.
-4. Show, per concept, what you can actually do, and recommend the next exercise.
-5. Keep the reading features as they are.
+1. From any suitable selection, a runnable, verified coding exercise, made in the background (about 2 minutes, §8) and announced when ready.
+2. Every exercise follows the loop in §3.1.
+3. Grade code by running it, and explanations against key points.
+4. Bring concepts back after a gap, as different exercises, mixed with others.
+5. Show what you can do without help, and how well your confidence matches it.
+6. Keep the reading features as they are.
 
 ### Non-goals (v1)
-- Languages beyond TypeScript/JavaScript, Go, SQL and (later) Python. Rust, Java and others only if the runner interface proves cheap to extend.
-- Model providers other than Gemini in v1 (the interface exists; only the Gemini adapter ships).
-- Installing arbitrary packages, network access from exercises, multi-file projects.
-- Competitive-programming style judges, leaderboards, sharing.
+- Languages other than Python and Go (SQL is next; TypeScript is later).
+- Model providers other than Gemini.
+- Letting exercises install packages or use the network; multi-file projects.
+- Judges, leaderboards, streaks, sharing.
 - An IDE. The editor is for 5–40 line answers.
 
-## 4. Scenarios
+## 5. Scenarios
 
 | # | Scenario | Expected result |
 |---|---|---|
-| P1 | Highlight a paragraph on `Array.prototype.reduce` in MDN (or `groupBy`, `Map`, generics); Practice | Within ~10 s a Practice window: "Total sales by region", sample data, a typed starter function, 3 visible tests and hidden ones. |
-| P1b | Highlight a paragraph on Go's `sync.WaitGroup` (once Go is set up), or on SQL window functions (once SQL ships) | The same loop in that language: Go runs against `go test`-style checks; SQL runs a query against a seeded SQLite database and compares the result table. |
-| P2 | Write the answer, ⌘↩ | Runs in about a second (first run of a session: a few seconds to load). Each test shows pass/fail, expected vs actual; stdout and the error with its line. |
-| P3 | Stuck: Hint | Three graded hints (what to use → how to call it → nearly the line); each used hint lowers the score. "Show solution" ends the attempt. |
-| P4 | Three days later, the concept is due | A different exercise on the same concept: e.g. "This aggregation returns the wrong totals: fix it" with fresh data. |
-| P4b | Menu bar shows "Review 12 · Practice 3" | Review opens the card session as today; Practice opens the coding session with the 3 due exercises. They don't block each other. |
-| P5 | Open Skills | Concepts grouped by library or topic, each with evidence chips (Recall, Understand, Implement, Debug, Trace, Solve) coloured by strength, weak spots first, and "Practice weakest". |
-| P6 | Explain on a paragraph | A plain explanation for a developer, an example, and a diagram if the concept is a flow. |
-| P7 | Mock interview on "TypeScript" | Five questions mixing concepts you've practised: two conceptual (typed answer, rubric feedback), one tracing, one coding problem, one design follow-up. A summary of readiness per area. |
+| P1 | Highlight a paragraph on pandas `groupby`; Practice | "Making an exercise"; about 2 minutes later a card says it's ready, with **Start now** and **Later**. Start now opens the Practice window without the passage: "Total sales by region", sample data, a starter function, visible and hidden tests. Nothing mentions `groupby`. |
+| P1b | Highlight a paragraph on Go's slices or `sync.WaitGroup`; Practice | The same loop in Go. If Go isn't installed, the window says so and links to the official installer. |
+| P2 | Write an answer, press ⌘↩ | It asks how sure you are, then runs in about a second. Each test shows pass or fail, expected and actual values, and errors with their line. |
+| P3 | Wrong first try | No penalty. Hints are now available: the approach, then how to call it, then nearly the line. After two failed runs, it offers the problem as completion. |
+| P4 | All tests pass | "Why group before aggregating instead of looping over the rows?" You answer in a sentence or two, then see the reference next to yours and the concept's name. It is due tomorrow. |
+| P5 | The next day, 5 exercises are due | A mixed session: fix a wrong join, predict an output, write an aggregation with new data, and so on. None says which concept it needs. |
+| P6 | You said *Sure* and failed | The result says so, and the concept comes back sooner. |
+| P7 | The session ends | What you solved, where you needed hints, where you were sure but wrong, and three short reflection fields. The next session starts with what you said you'd change. |
+| P8 | Highlight a paragraph that isn't about code | No Practice button. Save for review makes cards as today. |
+| P9 | Press Practice again an hour later | It works, and says it is too soon to count for much. |
 
-## 5. Functional requirements
+## 6. Functional requirements
 
 ### R1 From selection to practice
 
 | ID | Requirement |
 |---|---|
-| R1.1 | Action bar: **Speak**, voice switcher, **Save** (cards), **Explain**, **Practice**, preview. Explain and Practice need 15+ words and are disabled with a tooltip without a model key. |
-| R1.2 | **Concept extraction:** the model names the concept(s) the passage teaches (`TypeScript · Array.reduce`), the language and libraries, and a one-line definition. **Language choice:** the passage's language if a runner for it is ready; otherwise the **default language**, one global setting (default TypeScript; choices are the runners that are ready), when the concept is language-neutral; otherwise Practice offers flashcards and teach-back and says which runner would be needed. It reuses an existing concept name when it matches (same rule as the knowledge graph), so practising from another page adds to the same concept. |
-| R1.3 | **Explain:** a popover answer in Markdown: what it is, when to use it, a minimal example, a common mistake; a Mermaid diagram when the concept is a sequence, flow, state or structure (rendered offline, R6.4). Save turns it into notes for the concept. |
-| R1.4 | Practice also works from a lesson in the review window and from the Skills view, and from the local API (`POST /v1/practice {"text": …}`). |
+| R1.1 | The action bar gains one button, **Practice**, shown only when the selection has 15+ words and looks like it is about code (checked on the Mac: code names, code blocks, a documentation site). The other buttons stay as they are. Without a Gemini key, it explains how to add one. |
+| R1.2 | The model names the concept the passage teaches (`pandas · groupby`), its aliases, the language and libraries, and a one-line definition. It reuses an existing concept name when one matches, so practising from another page adds to the same concept. |
+| R1.3 | **Language:** the passage's own language when it is Python or Go. A language-neutral passage (an algorithm, a data structure) uses the **default language**, one setting: Python unless you change it, so you can switch to Go while studying it. For a passage about another language, HoverRead says it can't make an exercise yet and offers cards. |
+| R1.4 | **Explain** is Ask Gemini's existing prompt, adjusted for code: what it is, when to use it, a small example, a common mistake. When Practice is possible, the panel suggests trying first (L5). |
+| R1.5 | Practice also starts from a lesson in Review and from the local API (`POST /v1/practice {"text": …}`). |
 
-### R2 Challenge specs and the exercises derived from them
+### R2 Specs and the exercises derived from them
 
 | ID | Requirement |
 |---|---|
-| R2.1 | **Spec** (JSON, generated through the provider interface with a schema): `language`; title; task (Markdown, 2–6 sentences, a realistic scenario); `setup` code (imports, sample data built in code, no files or network); function signature and starter code; `reference` solution; `tests` (5–12, each a call plus expected value written with the runner's small `check(actual, expected)` helper; at least 2 visible, edge cases among the hidden); `blanks` (1–3 line ranges of the reference that carry the concept); `bugs` (3–5 candidate mistakes, each a line-range replacement plus a one-line description of the mistake); difficulty 1–5; concept IDs; three hints; a short explanation of the solution. For SQL the "setup" is a schema plus seed rows, the reference is a query, and tests compare result tables (order-insensitive unless the task says ORDER BY). |
-| R2.2 | **Verification before showing:** run setup + reference + all tests in the runner; also run setup + starter (it must *fail* at least one test, or the exercise is trivial). On failure, send the error back once for repair; if it fails again, drop the spec and say "Couldn't make a reliable exercise from this; try a longer passage." Target: 90% of specs verified at the first or second try. |
-| R2.3 | **Derived exercises, language-agnostic** (no extra model calls unless noted; nothing is parsed per language, everything is checked by running it): **Completion**: blank one of the spec's `blanks`; verified by checking the reference still passes (trivially) and the blanked version fails. **Debugging**: apply each candidate in `bugs`; keep only those that compile and fail ≥1 test with a visible symptom (wrong value, not a crash in setup); show one. When none survive, ask the model for more once. **Tracing**: pick a test input, *run* the reference, ask for the printed result or value (multiple choice with distractors taken from the surviving bugs' real outputs, or typed). **From scratch**: the spec with only the signature. **Harder variant**: a new spec seeded with the old one ("more fields, a filter, a second aggregation"), verified the same way. |
-| R2.4 | **Fresh data on review:** specs build setup data from a seed the runner passes in (each runner exposes a seeded `rand()`), so a review of the same exercise uses different numbers and the answer can't be memorised. Expected values are recomputed by running the reference on the new data. |
-| R2.5 | **Teach-back** (extends the existing own-words card): "Explain to a colleague why you group before aggregating", graded by the existing rubric grader; optional "order the steps" or "label the diagram" variant from the Explain diagram. |
-| R2.6 | **Flashcards and multiple choice** stay as they are, attached to the concept. |
+| R2.1 | **Spec** (JSON with a schema): language; concept and aliases; title; task (2–6 sentences, a realistic situation, without naming the concept, L3.2); `setup` code (imports, sample data built in code); function signature and starter; `reference` solution; 5–12 `tests` (at least 2 visible, edge cases hidden); 1–3 `blanks` (the lines that carry the concept); 3–5 `bugs` (a replacement for a line range, plus what the mistake is); three hints (approach, call, nearly the line); an explanation; one or two elaboration questions with key points (L4); difficulty 1–5. |
+| R2.2 | **Verified before showing.** The reference passes every test; the starter fails at least one; the concept's name doesn't leak (L3.2). On failure, the error goes back to the model once. If it fails again, the spec is dropped: "Couldn't make a reliable exercise from this; try a longer passage." |
+| R2.3 | **Derived exercises:** **From scratch** (signature only). **Completion** (a blank from `blanks`; the blanked version must fail). **Debugging** (a bug that runs but fails at least one test with a visible wrong result; only bugs that do are kept). **Tracing** (what does this print? The answer comes from running it, and wrong options from the bugs' real outputs). **Harder variant** (a new spec based on the old one, verified the same way). |
+| R2.4 | **New data on review.** Setup builds its data from a seed, so the numbers change and the answer can't be memorised. Expected values come from running the reference on the new data. Verification uses several seeds. |
+| R2.5 | **Report a bad exercise** deletes it and keeps the spec locally for prompt tuning. |
 
 ### R3 Language runners
 
 | ID | Requirement |
 |---|---|
-| R3.1 | **One `Runner` interface** for every language: `prepare()` (warm up), `run(spec part, user code, tests, seed) → RunResult`, `cancel()`, plus metadata (language id, file extension, editor mode, the `check` helper and seeded `rand` it provides, availability and how to install). `RunResult` is the same JSON for all: per test pass/fail, expected, actual (printed form, truncated), error type/message/line mapped back to the user's code; compile or type errors with lines; stdout/stderr (truncated at 20 KB); time taken. The spec writer, verifier, exercise factory and Practice window only see this interface. |
-| R3.2 | **Shared rules:** each run starts fresh (no state carried over); setup, then the user's code, then the tests, each test isolated so one exception doesn't hide others; 5 s limit per run (killed and restarted, with "Your code took too long: infinite loop?"); 256 MB memory; no network; no access to your files. |
-| R3.3 | **TypeScript / JavaScript (first).** JavaScriptCore in-process (`JSContext` on a dedicated thread, a new context per run), with a bundled TypeScript compiler (`typescript.js`, pinned) that type-checks in `strict` mode and then transpiles. **Type errors block running**, like a compile error: the results list each error with its line and nothing executes until they're fixed. The compiler lives in its own long-lived context with a warm language service (so checks after the first are fast); only the execution context is new per run. Because of this, verification (R2.2) also requires the reference, the starter, the tests and every kept bug to type-check: a bug must be a wrong *behaviour* the tests catch, not a type error. Standard ECMAScript library only (no Node APIs, no `fetch`; `console.log` is captured). Timeout by running in a separate `JSVirtualMachine` whose thread is abandoned and recreated, or via a watchdog that terminates execution. Target: first run under 2.5 s (compiler and `lib` warm-up, started in the background when the Practice window opens), then under 500 ms including the type check. |
-| R3.4 | **Go (second).** Uses the `go` toolchain when installed (detected in `PATH`, `/usr/local/go`, Homebrew); if missing, the Practice window explains and offers to open the official installer. Each run writes `main.go` and a generated `_test.go` into a temp module and runs `go test -json` under `sandbox-exec` (no network, writes only to the temp folder and Go's build cache). Results come from the `-json` stream. Target: under 2 s with a warm build cache. **The official toolchain is required**; there is no bundled interpreter. Without it, Go passages offer flashcards and teach-back, or an exercise in the default language when the concept isn't Go-specific. |
-| R3.5 | **SQL (after the first two).** The SQLite built into macOS, in-process via its C API: a new in-memory database per run, setup creates and seeds tables, the user's query runs read-only against it (`sqlite3_db_config` defensive mode, a progress handler for the time limit). Tests compare result tables; the diff shows missing and extra rows. Exercises: write the query, fix the query, predict the result, complete the clause. |
-| R3.6 | **Python (later).** Pyodide (CPython in WebAssembly, with numpy and pandas, about 30–40 MB) in a hidden WKWebView worker served through a custom URL scheme, offline, downloaded on first use like the voices. For data-science docs. |
-| R3.7 | Runners are checked by fixture specs (one per runner: pass, fail, compile error, timeout, output limit) driven headlessly from `swift run HoverReadChecks`. |
+| R3.1 | One `Runner` interface: prepare, run (spec part, user code, tests, seed), cancel. The result has the same shape for every language: per test pass/fail, expected and actual (truncated); error type, message and line in the user's code; output (up to 20 KB); time taken. |
+| R3.2 | **Shared limits:** a new process per run; 5 s, then killed ("Your code took too long. Is there an infinite loop?"); no network; no access to your files; one failing test doesn't hide the others. |
+| R3.3 | **Python (first).** CPython 3.13 in a separate process under `sandbox-exec`: network denied, starting other programs denied, `/Users` and `/Volumes` unreadable except the run folder and HoverRead's own Python, writes only to the run folder. HoverRead installs its own copy with `uv` (Python, numpy, pandas; about 200 MB) on first use, after asking, so your projects' environments aren't touched. Without `uv`, it shows how to install it. |
+| R3.4 | **Memory:** macOS refuses Python's memory limits, so HoverRead watches the process and kills it above 512 MB. |
+| R3.5 | **Python checks:** only syntax errors stop a run; there is no type checking. The test helper compares DataFrames and Series (values and index), floats with a tolerance, and plain values exactly. |
+| R3.6 | **Go (also first).** Uses the official toolchain, found in `PATH`, `/usr/local/go` or Homebrew; HoverRead never installs it itself. Compiling needs to start other programs, so a run has two steps: **build** the test program (network denied, writes only to the run folder and HoverRead's own Go build cache), then **run** it under the same strict sandbox as Python. Standard library only. Compile errors, including unused variables and imports, stop the run and are shown with their line. Tests run in HoverRead's own small harness, without the race detector (§8). |
+| R3.7 | **SQL (next).** The SQLite built into macOS: a new in-memory database per run, with the user's query read-only. Tests compare result tables, ignoring row order unless the task asks for one. |
+| R3.8 | **Later: TypeScript.** It runs in JavaScriptCore with a bundled compiler, and type errors block running; keep the app signed **without** the JIT entitlement, because with it the time limit didn't stop an infinite loop (§8). |
+| R3.9 | Each runner has fixture checks in `HoverReadChecks`: pass, fail, syntax or compile error, timeout, too much output, too much memory, blocked network and blocked files. |
 
-### R4 Practice window
-
-| ID | Requirement |
-|---|---|
-| R4.0 | **Practice is a session next to Review.** Menu: "Review (12 due)…" stays as today; a new "Practice (3 due)…" opens the Practice window with its own queue, session length and progress. The menu bar badge and the local API report both counts. Review sessions keep cards and multiple choice; Practice sessions hold coding exercises (completion, tracing, debugging, from scratch, variants) plus teach-back. A card answered badly in Review can suggest "Practice this concept". |
-| R4.1 | Left: task (Markdown), visible tests, hints. Right: code editor (CodeMirror 6 in a web view: highlighting for the exercise's language, indentation, bracket matching, ⌘↩ to run, ⌘/ to comment), then results. Light and dark like the review window. |
-| R4.2 | Results: per test row ✓/✗, expected vs actual side by side with the difference marked, the error with a link to its line; "All N tests passed" with the time taken. |
-| R4.3 | After passing: the reference solution and explanation, a "rate how hard that was" (Again/Hard/Good/Easy, preselected from hints used and attempts), and **Next**: the next rung for this concept or the next due exercise. |
-| R4.4 | **Feedback on a failing attempt** (optional, model): "Explain my mistake" sends the task, your code and the failing test output (not the page) and returns a hint-level nudge, never the full solution. |
-
-### R5 Concepts, evidence and scheduling
+### R4 Practice window and sessions
 
 | ID | Requirement |
 |---|---|
-| R5.1 | **Concept**: id, name, area (language/library/topic), definition, sources (lessons, URLs), specs, and per activity an **evidence record**: attempts, successes, last result, FSRS state. |
-| R5.2 | **Scoring per attempt:** tests passed share × hint penalty (−20% per hint) × first-try bonus; a shown solution counts as a failure. Teach-back uses the rubric score. The result feeds FSRS for that (concept, activity). |
-| R5.3 | **The ladder:** Exposure → Recall → Completion → Tracing → Debugging → From scratch → Harder problem → Teach-back. A concept moves up when the activity below is "good" (stability ≥ 7 days or two successes in a row); a failure moves the next session down one rung. |
-| R5.4 | **What's due:** FSRS due dates per (concept, activity). Recall activities are due in Review; coding and teach-back activities are due in Practice. Within a session, exercises are interleaved across concepts (no two on the same concept in a row) and capped at the session length you pick (10/20/30 min, estimated per kind). |
-| R5.5 | Existing lessons migrate: each becomes a source; its cards attach to concepts named by the knowledge graph, or to a concept named after the lesson. |
+| R4.1 | Practice has its own window and menu item next to Review: "Review (12 due)…" and "Practice (3 due)…". The local API reports both counts. |
+| R4.2 | Left: the task, visible tests, and hints once unlocked (L5.2). Middle: a code editor (CodeMirror 6 in a web view, bundled; ⌘↩ runs, ⌘/ comments), then results. Light and dark. |
+| R4.2b | **Teacher** (optional third column, off by default): a chat on the fast model (`gemini-3.5-flash-lite`) that breaks ideas down into small, plain steps. It never gives the answer, a hint, the tool the exercise needs (until solved, or until you name it), or code for the task, and doesn't review your code. Its replies are checked on the Mac and replaced with a refusal if they contain a line of the reference or name the tool. It gets the task and the concept, never your code. Questions are counted, not scored as hints. |
+| R4.3 | Results: a row per test, expected next to actual, errors linked to their line, and how the result compares with your confidence (L7.2). |
+| R4.4 | After passing: the elaboration question (L4.1), then the reference next to your solution, the concept's name and source link, and when it comes back. |
+| R4.5 | **Explain my mistake** (after a failed run) sends the task, your code and the failing output. It returns a nudge, never the solution. Counts as a hint. |
+| R4.6 | You pick a session length (10, 20 or 30 minutes). A session is built by L3.1 and can be left at any time; finished exercises count. |
+| R4.7 | The session ends with the reflection (L6.1). |
 
-### R6 Skills view
-
-| ID | Requirement |
-|---|---|
-| R6.1 | Concepts grouped by area, each with evidence chips (Recall · Understand · Implement · Debug · Trace · Solve · Communicate) in four strengths (none, weak, building, strong) from FSRS retrievability and last results. |
-| R6.2 | **Weaknesses:** concepts with a large gap between recall and implementation ("you know what groupby does but haven't used it"), repeated debug failures, fading strong skills. "Practice weakest" starts a session from these. |
-| R6.3 | **Recommended next**, per concept, from the ladder (R5.3). |
-| R6.4 | Diagrams render with a bundled Mermaid (offline) in the Explain popover, the concept page and Obsidian notes (which render Mermaid natively). |
-| R6.5 | Obsidian: concept notes gain an evidence table, solved specs (task + your final solution in a folded callout) and diagrams. |
-
-### R7 Interview practice (basic, last)
+### R5 Concepts, scoring and scheduling
 
 | ID | Requirement |
 |---|---|
-| R7.1 | A session on an area or a list of concepts: 5 questions mixing conceptual (typed answer, rubric), tracing, one coding problem (a verified spec at difficulty 3–4, 20 min timer), one follow-up ("how would this scale to 100M rows?"). |
-| R7.2 | Feedback per answer and a summary per area: correctness, clarity, completeness; it adds Communicate evidence to concepts. |
-| R7.3 | **Spoken answers (later):** push-to-talk on the microphone, transcribed on the Mac (Apple's on-device recognizer, or Parakeet from the shelved Listen Along work), then graded as text; delivery notes (length, filler) are informational only. |
+| R5.1 | **Concept:** a stable ID, name, aliases, area, definition, sources, specs, and an evidence record per activity (attempts, results, hints, confidence, schedule). |
+| R5.2 | **Score per scheduled attempt:** the share of tests passed on the **first run**, or 0.75 of the final share if it only passes on a later run; minus 20% per hint or peek. A shown solution scores 0. First meetings aren't scored (L5.3). |
+| R5.3 | Each (concept, activity) pair has its own `ReviewSchedule`, so recall can be strong while writing code is weak. *Sure but wrong* halves the next interval, to a minimum of one day. |
+| R5.4 | **Which exercise comes next:** first meeting from scratch → completion if that failed, otherwise tracing or debugging → from scratch with new data → harder variant. Two successes in a row, at least a day apart, move up; a failure moves down one. |
+| R5.5 | Due coding exercises go to Practice and due cards to Review. A card you get wrong in Review can offer "Practise this" when the concept has specs. |
 
-### R8 Models and privacy
+### R6 Skills view (after v1)
 
 | ID | Requirement |
 |---|---|
-| R8.0 | **Swappable provider.** Every model call (Practice, Explain, grading, and the existing cards, grading, knowledge graph and skim) goes through one `LLMProvider` interface: `generate(system, prompt, jsonSchema?, tier) → text or JSON`, with `tier` = fast (extraction, hints) or strong (specs, interview grading). A provider is an adapter that maps this to its API (Gemini `generateContent` with `responseSchema`; later OpenAI-compatible `chat/completions` with `response_format`, which also covers OpenRouter and local servers such as LM Studio or Ollama; Anthropic Messages with a tool schema). Where a provider can't enforce a schema, the adapter validates the JSON and asks once for a repair. |
-| R8.0b | **Settings:** provider, base URL (for OpenAI-compatible), model per tier, and an **API key per provider** in the Keychain (`HoverRead.<provider>`; the existing `GEMINI_API_KEY` item and environment variable keep working). A "Test" button makes one tiny call. **v1 ships only the Gemini adapter**; the current Gemini callers move behind the interface in M1 with no change in behaviour. |
-| R8.1 | Sent to the configured provider (Gemini by default): the selected passage (Practice, Explain), your code and failing output ("Explain my mistake"), your typed answers (grading, interviews). Never sent: other pages, lessons you didn't practise, files. Listed in the README's Privacy section, with a one-time notice on first Practice. |
-| R8.2 | Code runs only in a runner (R3); it has no network and no access to your files. Nothing you run is sent to the provider unless you press "Explain my mistake". |
-| R8.3 | Specs, attempts and solutions are stored locally (`Application Support/HoverRead/practice/`), exportable as JSON and to Obsidian. |
+| R6.1 | Concepts grouped by area, with strength per activity: Recall, Explain, Complete, Trace, Debug, Write. Strength comes only from results without help, at least a day after first reading. |
+| R6.2 | **Weak spots first:** sure but wrong, then "you can recall it but haven't written it", then strong skills that are fading. |
+| R6.3 | The calibration chart (L7.4) over time, and past reflections. |
+| R6.4 | Existing lessons attach to concepts. Obsidian concept notes gain the evidence, your solutions and explanations. |
 
-## 6. Non-functional requirements
+### R7 Models and privacy
+
+| ID | Requirement |
+|---|---|
+| R7.1 | Gemini only, with two model settings: the existing fast one, and a **strong** one for specs. Spec prompts and parsing stay apart from the network code, so another provider can be added later. |
+| R7.2 | Sent to Google: the selected passage (Practice), names of concepts you've practised (matching and elaboration), your typed explanations (grading), your questions to the teacher with the exercise's task (R4.2b), and your code with its failing output (only for "Explain my mistake"). Never sent: other pages, files, reflections, confidence or scores. Listed in the README, with a one-time notice on first Practice. |
+| R7.3 | Specs, attempts, solutions and reflections are stored in `Application Support/HoverRead/practice/`, exportable as JSON. |
+
+## 7. Non-functional requirements
 
 | Area | Target |
 |---|---|
-| Selection → challenge on screen | p50 under 10 s, p90 under 20 s (generation + verification) |
-| Verified specs | ≥ 90% within one repair; 0 shown specs whose reference fails |
-| Run time (TypeScript, incl. strict type check) | first run ≤ 2.5 s, then ≤ 500 ms on the M2 |
-| Run time (Go, warm cache) | ≤ 2 s |
-| Run time (SQL) | ≤ 100 ms |
-| App size | +12–15 MB (TypeScript compiler, CodeMirror, Mermaid). Go uses your toolchain; Pyodide is a later on-demand download. |
-| Memory | Practice window open: ≤ 250 MB extra; released on close |
+| Selection → exercise ready | in the background; about 2–3 minutes on `gemini-3.8-flash` (§8) |
+| Verified specs | ≥ 90% within one repair; none shown whose reference fails |
+| Concept name leaked in a shown exercise | 0 |
+| Python run | ≤ 0.5 s without pandas, ≤ 1.5 s with it, after the first run |
+| Go build and run | ≤ 2 s once the build cache is warm (to be measured in M0) |
+| Confidence, elaboration and reflection | under 2 minutes of a 20-minute session |
 
-## 7. Architecture
+## 8. What has been tested
 
-```
-                         LLMProvider ◄── GeminiAdapter (v1) · OpenAI-compatible · Anthropic (later)
-                              ▲  (also used by cards, grading, graph, skim)
-Selection ─► ConceptExtractor ┤
-                    │         │
-                    ▼         │
-            SpecWriter (JSON schema) ─► SpecVerifier ─► Runner registry
-                    │ verified spec          ▲            ├─ TypeScriptRunner (JavaScriptCore + tsc)
-                    ▼                        │ runs       ├─ GoRunner (go test -json, sandbox-exec)
-            ExerciseFactory: completion (blanks) · debugging (bugs) · tracing · scratch · variant
-                    │                                     ├─ SQLRunner (SQLite in memory)
-                    ▼                                     └─ PythonRunner (Pyodide, later)
-     Review window (cards)    Practice window (CodeMirror) ─► attempt ─► Scoring ─► FSRS per (concept, activity)
-              └──────────────── shared concept store ──────────────────────┘
-                                                        Skills view · Obsidian · next exercise
-```
+Measured on 2026-12-17 on the development Mac with small throwaway scripts:
 
-- **Per-runner harness** (small, shipped with the runner): the `check` helper, seeded `rand`, test isolation, output capture and the `RunResult` JSON. No per-language parsing or mutation code: derivation is driven by the spec's `blanks` and `bugs` and confirmed by running (R2.3).
-- **HoverReadCore (Swift, pure):** spec model and validation, applying blanks and bugs as line-range edits, scoring, ladder, scheduling per activity, skills aggregation, the provider request model (adapters' body building and parsing are pure and tested), Markdown/Obsidian rendering.
-- **No new Swift packages.** JavaScriptCore and SQLite are system frameworks. Web assets (TypeScript compiler, CodeMirror, Mermaid; Pyodide later) are vendored with pinned versions and checksums, like `ptts`.
+| Test | Result |
+|---|---|
+| Python in `sandbox-exec`: start-up | 0.02–0.03 s |
+| pandas 3 `groupby` in the sandbox | 4.6 s the first time, then about 0.9 s |
+| Network, home folder, other programs | all blocked |
+| Killing an infinite loop | works |
+| Setting a memory limit from inside Python | refused by macOS, hence R3.4 |
+| Python 3.13 and pandas installed with `uv` | about 7 s, about 200 MB |
+| TypeScript 5.9.3 in JavaScriptCore, no JIT | first check about 0.46 s, later under 10 ms |
+| Stopping a JavaScript infinite loop | works without JIT, **hangs with the JIT entitlement**; uses a private Apple function |
 
-## 8. Milestones
+### M0 results so far: can Gemini write reliable specs?
+
+The set is `Tools/PracticeSet`: 15 Python passages, 14 Go, 3 with nothing to program. "Verified" means R2.2 passed, with at most one repair. Passages the model never answered (quota, time-out) aren't counted.
+
+| Model | Python | Go | Nothing to program | Seconds per request (median) |
+|---|---|---|---|---|
+| `gemini-3.5-flash-lite` | 13 of 15 (87%) | 10 of 14 (71%) | 2 of 3 right | 15–20 |
+| `gemini-3.8-flash` | 1 of 1 (14 unanswered) | **12 of 13 (92%)**, 11 on the first try | not run | 114 |
+| `gemini-4-hydrogen`, mostly the earlier prompt | 4 of 5 (10 unanswered) | not run yet | 1 of 1 | 87 |
+
+- **Flash-Lite is out.** It misses the 90% bar in both languages, and some exercises that pass still say how to solve them ("Use Add, Done, and Wait").
+- **Go passes with `gemini-3.8-flash`, narrowly.** The miss was struct embedding, which the model said can't be practised. Fan-out wasn't answered. One more failure would put it below 90%.
+- **Python isn't decided.** It needs a full run on `gemini-3.8-flash`. A second free key gave one exercise out of 15 passages: seven requests ran past 5 minutes and the other seven met the daily limit.
+- **The numbers flatter.** The prompt and checks were tuned on the same passages, and most of the Go run used the version before the last fixes.
+- **An exercise takes 2 to 3 minutes** with the stronger model, and several requests ran past the 5-minute limit, so exercises are made in the background (P1).
+- **The free tier isn't enough for the stronger models.** They often answered "high demand" or not at all, and the failed tries seem to count towards the daily limit. Measure again with a paid key before relying on it.
+- **A free key allows 20 requests a day** for each of the two stronger models: at most 20 new exercises, fewer with repairs.
+- **Passing doesn't prove the concept was used.** A loop without goroutines passes the WaitGroup exercise. M1 should check the answer for the concept's blanks or ask, and always show the reference afterwards.
+- **The leak check misses loose synonyms.** It looks for the tool's name and for aliases the solution calls; "pattern matching" in an exercise about `match` gets through.
+- Checking a spec takes under 1 s in Python and typically 1–4 s in Go, where every bug is compiled.
+- Go tests run in a small harness of HoverRead's own, not the `testing` package, so results have the same shape as Python's. The race detector isn't used.
+
+### 8b. M1 as built
+
+- The action bar's **</>** button appears for 15+ words that look like code (code names, keywords, a documentation site). It starts the exercise in the background; a card at the top right says when it's ready or why it couldn't be made. The menu shows "Practice… (n due)". `POST /v1/practice` does the same.
+- The window lists what's due, being made, failed (with **Try again**) and coming back later. The default language for language-neutral passages is chosen there.
+- The loop follows §3.1: confidence before the first run (keys 1–3), runs with new random data per attempt, hints and peek after a try or an "I have no idea" line, fill-in-the-blank offered after two failed runs, show solution then rewrite from memory, the explain-why question graded by Gemini, then the reference beside yours, the concept, and when it comes back.
+- A passing answer that doesn't contain the blanks' key call or keyword (`wg.Add`, `groupby`, `defer`) gets a warning. When the blanks have none, there's no verdict.
+- Not yet: Explain my mistake (R4.5), mixed sessions and reflection (M2), the Python M0 result.
+- `HoverRead --practice-demo <record.json> --auto <folder>` walks an M0 exercise through the whole loop and saves a picture of each step. It ran on WaitGroup (Go) and nested comprehensions (Python).
+
+## 9. Milestones
 
 | Milestone | Scope | Done when |
 |---|---|---|
-| M0 Spike (2–3 days) | `LLMProvider` + Gemini adapter; TypeScript runner in JavaScriptCore with the bundled compiler (timeouts, timings on the M2); spec generation + verification on a **mixed tuning set** of ~30 passages from any topic (see below) | Verified-spec rate, derived-exercise survival rate and timings measured; go/no-go on JSC |
-| M1 Challenge loop (TypeScript) | Existing Gemini callers moved behind `LLMProvider`; provider settings and per-provider keys; Practice button, concept extraction, spec + verification, Practice window and menu item next to Review, run, hints, solution, saved attempts | P1–P3 |
-| M2 Derived exercises + Practice sessions | Completion, tracing, debugging (from `bugs`), from scratch, harder variant; FSRS per activity; Practice due count and sessions | P4, P4b |
-| M3 Skills | Concepts, evidence, ladder, weaknesses, recommendations, migration of lessons, Obsidian | P5 |
-| M4 Go runner | Toolchain detection and install prompt, `go test -json` under `sandbox-exec` | P1b (Go) |
-| M5 SQL runner | SQLite in memory, table diffs, query exercises | P1b (SQL) |
-| M6 Explain + diagrams | Explain popover, Mermaid rendering, teach-back with diagrams | P6 |
-| M7 Interviews | Typed mock interviews; spoken answers if a spike on mic ASR is good | P7 |
-| Later | Python runner (Pyodide on demand); more provider adapters (OpenAI-compatible, Anthropic) | — |
+| **M0 Spec test** (in progress: Go passes, Python still to run, §8) | `--practice passage.txt`: write a spec with Gemini, run and repair it in the Python and Go sandboxes, check for leaks. About 30 mixed passages. No UI. | Success rate and times measured **per language**. A language below 90% after prompt tuning doesn't ship; if neither passes, stop. |
+| **M1 One exercise** (built, §8b) | Practice button, window, run, confidence, hints after a try, completion as the fallback, elaboration, saved attempts, next-day due date | P1–P4, P6, P8, P9 |
+| **M2 Mixed sessions** | Debugging, tracing and harder variants; new data per review; schedules per activity; interleaving; reflection | P5, P7 |
+| **M3 Review changes** | Mixed cards, hidden summaries, questions instead of passages on Home (§3.3) | **Done, built first** |
+| **M3b Review: confidence and reflection** | Confidence keys on cards (L7.1), reflection after a session (L6.1) | Shares its design with M1 and M2 |
+| **M4 Skills** | Skills view, calibration chart, lessons attached to concepts, Obsidian | R6 |
+| **M5 SQL** | SQLite runner, table comparison, query exercises | R3.7 |
+| Later, if used | TypeScript; diagrams in Explain; mock interviews with typed answers; other providers; a short quiz *before* reading an article | — |
 
-**Tuning set.** Topics can be anything, so the set is deliberately mixed rather than a few chosen areas: ~30 real passages spread across kinds of source (API reference, tutorial prose, blog post, spec/RFC, Stack Overflow answer, book excerpt) and kinds of concept (a library call, a language feature, an algorithm, a data structure, a design pattern, a concurrency idea, something not codeable at all such as a history paragraph). Each passage records the expected outcome (exercise language, or "no exercise: offer cards"). It grows from "Report a bad exercise" (§10) and is re-run whenever prompts or the model change; results go to a local report, like the skim fixtures.
+**Passages for M0.** About 30 real ones: API reference, tutorials, blog posts, Stack Overflow answers, book excerpts. Python and pandas, Go (the tour, Effective Go, standard library docs), some language-neutral, and a few that can't become code. Each records the expected outcome (exercise, or "offer cards"). The set is rerun whenever prompts or the model change.
 
-## 9. Success metrics (local)
+## 10. Success measures (local only)
 
-- Share of practised concepts with Implement evidence after 2 weeks (target: most of them, versus Recall only today).
-- Verified-spec rate and generation time (§6).
-- Exercises abandoned before the first run (signals bad tasks); hint use per kind.
-- Whether you keep doing sessions: sessions per week over the first month.
+- **Main:** share of concepts solved from scratch, without help, 7 or more days after first practising them.
+- Calibration: the gap between *Sure* and the actual success rate narrows over the first month.
+- Sessions per week over the first month.
+- Exercises abandoned before the first run (a sign of bad tasks), and the share of elaborations and reflections skipped (a sign of too much friction).
 
-## 10. Risks
+Minutes spent and exercises completed are not success measures: they go up with cramming.
+
+## 11. Risks
 
 | Risk | Mitigation |
 |---|---|
-| Generated tasks that are wrong, vague or trivial | Execution-verified specs (R2.2); starter must fail; "Report a bad exercise" deletes it and logs the spec for prompt tuning. |
-| The passage needs a library no runner has (e.g. React, torch, a Node API) | Write the exercise in plain language features where the concept allows (a reducer, not a component); otherwise say so and offer flashcards/teach-back. |
-| JavaScriptCore can't be interrupted cleanly on an infinite loop | Spike in M0; fallbacks are a watchdog that terminates the context's VM, or running JSC in a helper process that is killed. |
-| Go not installed | Clear install prompt with the official installer; TypeScript and SQL work without it; Go passages fall back to cards or the default language. |
-| Untrusted code | JSC context without host APIs; SQLite in memory and read-only for user queries; Go only under `sandbox-exec`; no network, timeouts everywhere. |
-| Provider differences (schema support, quality) | Adapters validate and repair JSON; the tuning set is run per provider/model before it's offered; Gemini stays the default. |
-| Model cost and latency | One spec call per concept, derived exercises are free; the fast tier for extraction, the strong tier only for specs. |
-| Too many concepts from casual highlighting | Concepts are created only by Practice/Save, merged by name; unpractised ones fade from the Skills view. |
-| Scope creep toward an IDE or LeetCode clone | Exercises stay small and tied to what you read; no judges, no leaderboards. |
+| **It feels hard, so you stop.** These methods feel slower than rereading. | Short sessions; no penalty on first tries; completion as a fallback; a one-line reason where it helps ("Trying first makes the answer stick better"). |
+| Too many prompts around each exercise | One key for confidence, one question after passing, one reflection per session. All but confidence can be skipped. Watch the skip rates. |
+| Hiding the concept makes a task vague | The task must say exactly what to return, and visible tests show it. |
+| Too few concepts at the start to mix | Short sessions until there are three; mix exercise types and own-words questions. |
+| Wrong, vague or trivial tasks | Verification by running; starter must fail; "Report a bad exercise"; M0 decides whether to go on. |
+| Apple removes `sandbox-exec` (already deprecated) | It is behind the `Runner` interface. The fallback for Python is Pyodide in a web view; Go would need another sandbox. |
+| A passage needs an unavailable library | Use the plain language when the concept allows; otherwise offer cards. |
+| Scope grows toward an IDE or LeetCode | Exercises stay small and tied to what you read. |
 
-## 11. Decisions and open questions
+## 12. Decisions
 
-Decided (2026-12-17):
-1. **Model:** Gemini only for now, behind a swappable `LLMProvider` with a key per provider (R8.0).
-2. **Languages:** not Python-first. TypeScript first (JavaScriptCore), Go second, SQL after; Python later and downloaded on demand (R3).
-3. **Practice sits next to Review**, with its own window, menu item and due count (R4.0).
-4. **Prompt tuning:** any topic; a mixed tuning set (§8).
-5. **SQL:** after the first languages (M5).
-6. **Go requires the official toolchain**; no bundled interpreter (R3.4).
-7. **TypeScript type errors block running**, like a compile error in Go (R3.3).
-8. **One global default language** for language-neutral concepts (R1.2).
+Made by the user (2026-12-17):
+1. Learning follows the seven principles in §3.
+2. Python is the language used most, rather than TypeScript. (Replaces v0.3's "TypeScript first, Python last".)
+3. Practice sits next to Review, with its own window, menu item and due count.
+4. Gemini only for now.
+5. Go is in the first release, next to Python, because the user wants to study it. It needs the official toolchain.
+6. The three Review changes in §3.3 come first.
+7. If TypeScript is added, type errors block running.
 
-No open questions remain; the M0 spike may raise new ones.
+Made by the user (2026-12-18), after seeing the flow:
+1. A ready exercise offers both **Start now** and **Later**.
+2. Two columns, plus an optional third for the teacher (R4.2b).
+3. CodeMirror for the editor.
+4. A free key's 20 new exercises a day is enough.
+
+Proposed, to confirm:
+1. SQL after Python and Go; TypeScript later.
+2. The skills view, diagrams and interviews come after Practice is in regular use.
+3. The scoring numbers in R5.2 and R5.3, to be tuned from real use.

@@ -151,27 +151,32 @@ public enum ObsidianNote {
     }
 }
 
-/// A few passages to reread each day, picked from what you saved and the key sentences of your
-/// lessons. The same all day, different tomorrow.
+/// A few sentences from your reading to recall each day, each with its key term blanked. Picked from
+/// what you saved and the sentences your cards come from. The same all day, different tomorrow.
 public enum DailyHighlights {
     public struct Passage: Sendable, Equatable {
         public var lessonID: UUID
+        /// The sentence with `____` where the key term was.
+        public var question: String
+        public var answer: String
+        /// The whole sentence, shown once you've tried.
         public var text: String
+        /// The sentence as it is on the page, to link back to it. Nil if unknown.
+        public var quote: String?
         public var title: String
     }
 
+    /// Longer sentences don't fit a card, and the blank could be cut off.
+    static let maxCharacters = 260
+
+    /// Lessons due for review are left out: seeing their answers just before would spoil the review.
     public static func pick(from lessons: [Lesson], on date: Date, count: Int = 3, calendar: Calendar = .current) -> [Passage] {
-        var pool: [Passage] = []
-        for l in lessons {
-            if l.savedByHand == true, l.text.count <= 420 {
-                pool.append(Passage(lessonID: l.id, text: l.text.trimmingCharacters(in: .whitespacesAndNewlines), title: l.displayTitle))
-            }
-            let quotes = Array(NSOrderedSet(array: l.questions.compactMap(\.quote))).compactMap { $0 as? String }
-            pool += quotes.map { Passage(lessonID: l.id, text: $0, title: l.displayTitle) }
-        }
         let parts = calendar.dateComponents([.year, .month, .day], from: date)
-        var rng = Stable.Random(seed: Stable.hash("\(parts.year ?? 0)-\(parts.month ?? 0)-\(parts.day ?? 0)"))
-        pool.shuffle(using: &rng)
+        let day = "\(parts.year ?? 0)-\(parts.month ?? 0)-\(parts.day ?? 0)"
+        // Ordered by a hash of the day and the sentence, so finishing a review doesn't reshuffle the rest.
+        let pool = lessons.filter { !$0.isDue(at: date) }.flatMap(passages)
+            .map { (order: Stable.Random.first(seed: Stable.hash("\(day)|\($0.lessonID)|\($0.text)")), passage: $0) }
+            .sorted { $0.order < $1.order }.map(\.passage)
         // One per lesson first, so a single long article doesn't fill the strip.
         var out: [Passage] = []
         var used = Set<UUID>()
@@ -180,6 +185,45 @@ public enum DailyHighlights {
             out.append(p); seen.insert(p.text)
         }
         for p in pool where out.count < count && seen.insert(p.text).inserted { out.append(p) }
+        return out
+    }
+
+    /// What a lesson can ask. Sentences where nothing can be blanked are left out.
+    static func passages(from l: Lesson) -> [Passage] {
+        func make(_ text: String, _ answer: String, quote: String?) -> Passage? {
+            guard text.count <= maxCharacters, let question = blank(answer, in: text) else { return nil }
+            return Passage(lessonID: l.id, question: question, answer: answer, text: text, quote: quote, title: l.displayTitle)
+        }
+        var out: [Passage] = []
+        if l.savedByHand == true, l.text.count <= 420 {
+            // Your own highlight: the first sentence that holds one of its key terms.
+            let terms = l.questions.filter { $0.kind != .explain }.map(\.answer)
+                + QuestionGenerator.digest(title: l.title, text: l.text).keyTerms
+            var sentences: [String] = []
+            l.text.enumerateSubstrings(in: l.text.startIndex..., options: .bySentences) { s, _, _, _ in
+                if let s = s?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { sentences.append(s) }
+            }
+            if let own = terms.lazy.compactMap({ t in sentences.lazy.compactMap { make($0, t, quote: $0) }.first }).first { out.append(own) }
+        }
+        for q in l.questions where q.kind != .explain {
+            if let quote = q.quote, let p = make(quote, q.answer, quote: quote) {
+                out.append(p)
+            } else if q.kind == .cloze, let p = make(q.prompt.replacingOccurrences(of: ReviewQuestion.blank, with: q.answer), q.answer, quote: q.quote) {
+                out.append(p)
+            }
+        }
+        return out
+    }
+
+    /// The text with every mention of `term` blanked. Nil if it isn't there, or part of it would still show.
+    public static func blank(_ term: String, in text: String) -> String? {
+        let term = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty, let pattern = try? NSRegularExpression(
+            pattern: "(?<![\\p{L}\\p{N}_-])" + NSRegularExpression.escapedPattern(for: term) + "(?![\\p{L}\\p{N}_-])", options: .caseInsensitive)
+        else { return nil }
+        let out = pattern.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: ReviewQuestion.blank)
+        guard out != text, !ReviewQueue.gives(away: [term], title: out),
+              !AnswerCheck.normalize(out.replacingOccurrences(of: ReviewQuestion.blank, with: "")).isEmpty else { return nil }
         return out
     }
 }

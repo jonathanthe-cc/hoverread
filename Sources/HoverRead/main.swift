@@ -48,6 +48,38 @@ if let i = CommandLine.arguments.firstIndex(of: "--ask-gemini"), CommandLine.arg
     exit(0)
 }
 
+// `HoverRead --gemini-models`: the models your key can use.
+if CommandLine.arguments.contains("--gemini-models") {
+    let semaphore = DispatchSemaphore(value: 0)
+    Task.detached {
+        do { print(try await GeminiClient.models().joined(separator: "\n")) } catch { print("FAIL: \(error.localizedDescription)") }
+        semaphore.signal()
+    }
+    semaphore.wait()
+    exit(0)
+}
+
+// `HoverRead --practice-setup`: downloads HoverRead's own Python, numpy and pandas (about 200 MB).
+if CommandLine.arguments.contains("--practice-setup") {
+    do { try PythonRunner().install(); print("Python: ready") } catch { print("FAIL: \(error.localizedDescription)") }
+    print("Go:", GoRunner().missing ?? "ready")
+    exit(0)
+}
+
+// `HoverRead --practice <passage.txt> [python|go] [--model id]`: writes an exercise from a passage, runs it and shows it.
+// `HoverRead --practice-set <passages.json> <out folder> [--model id] [--only id,id] [--per-minute 4]`: the same for a whole set. Run it again to continue.
+if CommandLine.arguments.contains("--practice") || CommandLine.arguments.contains("--practice-set") {
+    PracticeTool.run(CommandLine.arguments)
+}
+
+// `HoverRead --practice-demo <record.json> [--auto <folder>]`: the Practice window on an M0 exercise (see PracticeDemo).
+if CommandLine.arguments.contains("--practice-demo") {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
+    MainActor.assumeIsolated { PracticeDemo.start(CommandLine.arguments) }
+    app.run()
+}
+
 // `HoverRead --review-gemini <page.txt>`: asks Gemini for cards for a page and grades a sample answer.
 if let i = CommandLine.arguments.firstIndex(of: "--review-gemini"), CommandLine.arguments.count > i + 1 {
     let text = (try? String(contentsOfFile: CommandLine.arguments[i + 1], encoding: .utf8)) ?? ""

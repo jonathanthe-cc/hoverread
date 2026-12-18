@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'">
+<style>
+  :root { color-scheme: light dark; --bg: #fff; --fg: #1d1d1f; --gutter: #8e8e93; --line: rgba(0,0,0,.035);
+          --sel: rgba(0,122,255,.18); --err: rgba(255,59,48,.14);
+          --kw: #ad3da4; --str: #c41a16; --num: #1c00cf; --com: #707f8c; --fn: #326d74; --ty: #703daa; --def: #0f68a0; --op: #1d1d1f; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1e1e1e; --fg: #e5e5e7; --gutter: #6c6c70; --line: rgba(255,255,255,.04);
+            --sel: rgba(10,132,255,.32); --err: rgba(255,69,58,.22);
+            --kw: #fc5fa3; --str: #fc6a5d; --num: #d0bf69; --com: #7f8c98; --fn: #67b7a4; --ty: #d0a8ff; --def: #5dd8ff; --op: #e5e5e7; }
+  }
+  html, body { margin: 0; height: 100%; background: var(--bg); }
+  #editor, .cm-editor { height: 100%; }
+  .cm-editor { font-size: 13px; color: var(--fg); background: var(--bg); }
+  .cm-editor.cm-focused { outline: none; }
+  .cm-scroller { font-family: ui-monospace, "SF Mono", Menlo, monospace; line-height: 1.5; }
+  .cm-gutters { background: var(--bg); color: var(--gutter); border: none; }
+  .cm-activeLine, .cm-activeLineGutter { background: var(--line); }
+  .cm-selectionBackground, .cm-focused .cm-selectionBackground, ::selection { background: var(--sel) !important; }
+  .cm-cursor { border-left-color: var(--fg); }
+  .cm-errorLine { background: var(--err); }
+  .tok-keyword, .tok-controlKeyword, .tok-definitionKeyword, .tok-moduleKeyword, .tok-operatorKeyword { color: var(--kw); font-weight: 600; }
+  .tok-string, .tok-string2 { color: var(--str); }
+  .tok-number, .tok-bool, .tok-atom { color: var(--num); }
+  .tok-comment { color: var(--com); font-style: italic; }
+  .tok-typeName, .tok-className { color: var(--ty); }
+  .tok-variableName.tok-definition, .tok-function { color: var(--def); }
+  .tok-propertyName { color: var(--fn); }
+</style></head>
+<body><div id="editor"></div><script src="editor.js"></script></body></html>
