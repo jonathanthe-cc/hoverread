@@ -77,6 +77,16 @@ final class NotesCenter: ObservableObject {
         return (note, true)
     }
 
+    /// Saves text that didn't come from a selection, such as a practice reflection.
+    @discardableResult
+    func add(text: String, title: String, appName: String = "HoverRead", tags: [String] = []) -> Note? {
+        let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty, store != nil else { return nil }
+        let note = Note(raw: raw, filtered: raw, appName: appName, pageTitle: title, tags: tags)
+        save(note)
+        return note
+    }
+
     func save(_ note: Note) {
         do { try store?.save(note) } catch { failure = error.localizedDescription }
         refresh()

@@ -1059,5 +1059,75 @@ do {
     check("detector: too short isn't", PracticeDetector.looksLikeCode("df.groupby(x).sum()"), false)
 }
 
+// MARK: Practice M2: ladder, activities, tracing, sessions, reflection, calibration
+
+do {
+    let cal = Calendar(identifier: .gregorian)
+    let d0 = cal.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 10))!
+    func day(_ n: Int) -> Date { d0.addingTimeInterval(Double(n) * 86_400) }
+    func pass(_ ex: inout PracticeExercise, on d: Date, kind: ExerciseKind? = nil, ok: Bool = true) {
+        var a = ex.newAttempt(at: d, kind: kind)
+        if a.kind == .tracing { a.trace = TraceQuestion(call: "f()", options: ["1", "2"], answer: 0); a.choice = ok ? 0 : 1 }
+        else { a.runs = [.init(at: d, passed: ok ? 6 : 2, total: 6, broke: false)] }
+        ex.finish(a, at: d, calendar: cal)
+    }
+    var ex = PracticeExercise(createdAt: d0, passage: "p")
+    ex.spec = goSpec; ex.state = .ready; ex.goodBugs = [0, 1]; ex.goodBlanks = [0]
+    pass(&ex, on: d0)
+    check("ladder: the first day doesn't move the level", ex.level, 0)
+    pass(&ex, on: day(1)); pass(&ex, on: day(3))
+    check("ladder: two successes on different days move up", [ex.level, ex.streak], [1, 0])
+    check("ladder: level 1 alternates tracing and debugging", ex.nextKind, .tracing)
+    pass(&ex, on: day(6))
+    check("ladder: after tracing comes debugging", ex.nextKind, .debugging)
+    let debug = ex.newAttempt(at: day(9))
+    check("debugging starts from the reference with a bug in it", [debug.bug != nil, ex.startingCode(for: debug) == goSpec.withBug(debug.bug!)], [true, true])
+    pass(&ex, on: day(9), ok: false)
+    check("ladder: a failure moves down, and completion comes next", [ex.level == 0, ex.nextKind == .completion], [true, true])
+    check("activities: each kind keeps its own schedule", Set(ex.activities.keys), [.scratch, .tracing, .debugging])
+
+    var e2 = PracticeExercise(createdAt: d0, passage: "p"); e2.spec = goSpec; e2.state = .ready
+    var first = e2.newAttempt(at: d0); first.runs = [.init(at: d0, passed: 6, total: 6, broke: false)]; first.elaborationScore = 0.8
+    e2.finish(first, at: d0, calendar: cal)
+    check("explain: the why-question gets its own schedule, due tomorrow", [e2.activities[.explain] != nil, e2.explainDue(at: day(1).addingTimeInterval(3600)), e2.explainDue(at: d0)], [true, true, false])
+    var ask = e2.newAttempt(at: day(1), kind: .explain); ask.elaborationScore = 0.9
+    let o = e2.finish(ask, at: day(1), calendar: cal)
+    if case .scheduled = o { check("explain: answering it moves only its schedule", e2.schedule?.lastReview == nil, true) } else { check("explain: answering it moves only its schedule", false, true) }
+
+    let q = TraceQuestion.make(calls: ["f(1)", "f(2)"], outputs: ["3", "5"], bugOutputs: [["3", "4"], ["9", "6"], [nil, "4"]], seed: 7)
+    check("tracing: picks the call with the most wrong options", [q?.call, q.map { $0.options[$0.answer] }], ["f(2)", "5"])
+    check("tracing: options are distinct", q.map { Set($0.options).count == $0.options.count }, true)
+    check("tracing: no question without two wrong options", TraceQuestion.make(calls: ["f()"], outputs: ["1"], bugOutputs: [["1"], ["2"]], seed: 1), nil)
+
+    func item(_ c: String, _ k: ExerciseKind = .scratch, area: String = "Go") -> SessionPlan.Item { .init(exercise: UUID(), kind: k, concept: c, area: area) }
+    let due = [item("a"), item("a", .tracing), item("b"), item("c", .debugging), item("d", .explain)]
+    let plan = SessionPlan.build(from: due, minutes: 30)
+    check("session: recall without code comes first", plan.items.first?.kind, .explain)
+    check("session: no two in a row share a concept", zip(plan.items, plan.items.dropFirst()).allSatisfy { $0.concept != $1.concept }, true)
+    check("session: one item per exercise, and it fits the length", [plan.items.count <= due.count, plan.items.reduce(0) { $0 + $1.kind.minutes } <= 30], [true, true])
+    check("session: a short session says why", SessionPlan.build(from: [item("a")], minutes: 20).note, "Only one concept is due, so this session is short.")
+    let mixed = [item("p1", area: "pandas"), item("p2", .tracing, area: "pandas"), item("p3", .debugging, area: "pandas"), item("p4", area: "pandas"), item("g1", area: "Go"), item("g2", .tracing, area: "Go")]
+    let focused = SessionPlan.build(from: mixed, minutes: 60, focus: "pandas").items
+    check("session: a focus still mixes in one in three from elsewhere", focused.prefix(3).contains { $0.area != "pandas" }, true)
+
+    var sure = PracticeAttempt(startedAt: d0, kind: .scratch, seeds: []); sure.confidence = .sure; sure.runs = [.init(at: d0, passed: 6, total: 6, broke: false)]
+    var wrong = sure; wrong.runs = [.init(at: d0, passed: 1, total: 6, broke: false)]
+    check("calibration: needs 10 answers", Calibration.lines(Array(repeating: sure, count: 9)), [])
+    let lines = Calibration.lines(Array(repeating: sure, count: 7) + Array(repeating: wrong, count: 3))
+    check("calibration: right out of total per level", lines.first.map(Calibration.sentence), "When you said Sure, you were right 7 of 10 times.")
+    let refl = [PracticeReflection(date: d0, source: "practice", change: "Run earlier"), PracticeReflection(date: day(1), source: "practice")]
+    check("reflection: the next session opens with the last change line", PracticeReflection.lastChange(refl), "Run earlier")
+    let noted = PracticeReflection(date: d0, source: "practice", wentWell: "Traced well", change: "Run earlier", solved: 2, attempted: 3, helped: 1).noteText
+    check("reflection: the note has the facts and only the answers given",
+          [noted.hasPrefix("Practice session: solved 2 of 3, needed help on 1"), noted.contains("Traced well"), noted.contains("What didn't?")], [true, true, false])
+
+    var old = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(e2)) as! [String: Any]
+    for k in ["goodBugs", "level", "streak", "activities", "harderRequested"] { old.removeValue(forKey: k) }
+    let back = try? JSONDecoder().decode(PracticeExercise.self, from: JSONSerialization.data(withJSONObject: old))
+    check("files from M1 still load", back.map { [$0.level, $0.goodBugs.count, $0.attempts.count] }, [0, 0, 2])
+    let mistake = String(decoding: PracticeMistake.request(spec: goSpec, code: "x", failures: "t: expected 1, got 2", model: "gemini-3.5-flash-lite"), as: UTF8.self)
+    check("explain my mistake sends the code and failures, not the reference", [mistake.contains("expected 1, got 2"), mistake.contains("out[r.Region] += r.Amount")], [true, false])
+}
+
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

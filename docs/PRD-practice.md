@@ -73,7 +73,7 @@ A session is several of these, mixed across concepts (interleaving), and ends wi
 | **L6 Reflection** | |
 | L6.1 | A session ends with three short fields: **What went well? What didn't? What will you change next time?** They sit next to the facts: what you solved, where you needed hints, and where you were sure but wrong. All are optional; leaving all three empty takes one key. |
 | L6.2 | The next session opens with your last "what will you change" line. |
-| L6.3 | Reflections stay on the Mac and go to Obsidian when sync is on. They are never sent to a model. |
+| L6.3 | Reflections stay on the Mac and are also saved to HoverRead's Notes, tagged "reflection". They are never sent to a model. |
 | **L7 Calibration** | |
 | L7.1 | Before the first run of each exercise, and before checking a Review card, you pick **Guessing / Fairly sure / Sure** (one key). |
 | L7.2 | The result shows both: "You were sure. 2 of 6 tests failed." **Sure but wrong** brings the concept back sooner and puts it first among weak spots. |
@@ -190,7 +190,7 @@ Still to come (M3b): Review cards get the confidence keys (L7.1), and Review ses
 | R6.1 | Concepts grouped by area, with strength per activity: Recall, Explain, Complete, Trace, Debug, Write. Strength comes only from results without help, at least a day after first reading. |
 | R6.2 | **Weak spots first:** sure but wrong, then "you can recall it but haven't written it", then strong skills that are fading. |
 | R6.3 | The calibration chart (L7.4) over time, and past reflections. |
-| R6.4 | Existing lessons attach to concepts. Obsidian concept notes gain the evidence, your solutions and explanations. |
+| R6.4 | Existing lessons attach to concepts. Each concept gets a note in HoverRead's Notes with the evidence, your solutions and explanations (no Obsidian for Practice). |
 
 ### R7 Models and privacy
 
@@ -257,16 +257,29 @@ The set is `Tools/PracticeSet`: 15 Python passages, 14 Go, 3 with nothing to pro
 - Not yet: Explain my mistake (R4.5), mixed sessions and reflection (M2), the Python M0 result.
 - `HoverRead --practice-demo <record.json> --auto <folder>` walks an M0 exercise through the whole loop and saves a picture of each step. It ran on WaitGroup (Go) and nested comprehensions (Python).
 
+### 8c. M2 as built
+
+- **Sessions.** Home has a length (10, 20 or 30 minutes), a focus ("Mostly pandas", still one item in three from elsewhere) and **Start a session**. A session starts with a due why-question when there is one (L1.3), never puts two items of the same concept or kind side by side, keeps similar areas close, and says when it's short because few concepts are due. "End session" keeps what was finished.
+- **Kinds.** Debugging starts from the reference with one of the bugs the tests catch. Tracing shows the solution and one call; its options are what the reference and the buggy versions really return when run, and the tests are hidden while you choose. The why-question also comes back alone, answered from memory and graded. Confidence comes first for every kind.
+- **Ladder (R5.4).** Level 0 writes from scratch; two successes without help on different days move up to tracing and debugging (alternating), then from scratch again with new data, then a harder variant, which Gemini makes in the background from the passage and the solved exercise. A failure moves down one, and an unsolved try comes back as completion.
+- **Schedules per activity (R5.3).** Each exercise keeps one schedule per kind (Write, Complete, Debug, Trace, Explain). The why-question's schedule decides when it returns on its own.
+- **Explain my mistake (R4.5)** after a failed run: a nudge from the fast model, filtered like the teacher's replies, counted as a hint.
+- **Reflection (L6).** The session ends with what you solved, where you needed help and where you were sure but wrong, then the three questions. The next session's start shows your last "change" line, and after 10 rated answers Home shows how your confidence matched your results (L7.4).
+- Files written by M1 still load; new fields start empty.
+- `--practice-demo a.json b.json c.json --session <folder>` runs a whole session with pictures. It ran on WaitGroup (tracing), defer (why-question) and maps (new).
+- Each saved reflection is also a note in HoverRead's Notes, titled "Practice reflection" with the date and tagged "reflection" (L6.3).
+- Not yet: the "weakest concepts" focus (L3.3), and relating the why-question to concepts practised before (L4.2).
+
 ## 9. Milestones
 
 | Milestone | Scope | Done when |
 |---|---|---|
 | **M0 Spec test** (in progress: Go passes, Python still to run, §8) | `--practice passage.txt`: write a spec with Gemini, run and repair it in the Python and Go sandboxes, check for leaks. About 30 mixed passages. No UI. | Success rate and times measured **per language**. A language below 90% after prompt tuning doesn't ship; if neither passes, stop. |
 | **M1 One exercise** (built, §8b) | Practice button, window, run, confidence, hints after a try, completion as the fallback, elaboration, saved attempts, next-day due date | P1–P4, P6, P8, P9 |
-| **M2 Mixed sessions** | Debugging, tracing and harder variants; new data per review; schedules per activity; interleaving; reflection | P5, P7 |
+| **M2 Mixed sessions** (built, §8c) | Debugging, tracing and harder variants; new data per review; schedules per activity; interleaving; reflection | P5, P7 |
 | **M3 Review changes** | Mixed cards, hidden summaries, questions instead of passages on Home (§3.3) | **Done, built first** |
 | **M3b Review: confidence and reflection** | Confidence keys on cards (L7.1), reflection after a session (L6.1) | Shares its design with M1 and M2 |
-| **M4 Skills** | Skills view, calibration chart, lessons attached to concepts, Obsidian | R6 |
+| **M4 Skills** | Skills view, calibration chart, lessons attached to concepts, concept notes in Notes | R6 |
 | **M5 SQL** | SQLite runner, table comparison, query exercises | R3.7 |
 | Later, if used | TypeScript; diagrams in Explain; mock interviews with typed answers; other providers; a short quiz *before* reading an article | — |
 
@@ -310,6 +323,7 @@ Made by the user (2026-12-18), after seeing the flow:
 2. Two columns, plus an optional third for the teacher (R4.2b).
 3. CodeMirror for the editor.
 4. A free key's 20 new exercises a day is enough.
+5. Practice doesn't use Obsidian: reflections (and later concept notes) go to HoverRead's own Notes.
 
 Proposed, to confirm:
 1. SQL after Python and Go; TypeScript later.

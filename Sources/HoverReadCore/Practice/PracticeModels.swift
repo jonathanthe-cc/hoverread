@@ -6,12 +6,69 @@ public enum Confidence: Int, Codable, Sendable, CaseIterable {
     public var label: String { ["Guessing", "Fairly sure", "Sure"][rawValue - 1] }
 }
 
-/// What an attempt asks you to write.
-public enum ExerciseKind: String, Codable, Sendable {
+/// What an attempt asks of you (R2.3). Each has its own schedule per exercise (R5.3).
+public enum ExerciseKind: String, Codable, Sendable, CaseIterable {
     /// The function from its signature (L5.1).
     case scratch
     /// The reference with one of the spec's blanks taken out (L5.3).
     case completion
+    /// The reference with a real mistake in it: make the tests pass.
+    case debugging
+    /// What does this call return? Options come from running the reference and its bugs.
+    case tracing
+    /// The exercise's why-question, answered from memory without code (L1.3).
+    case explain
+
+    public var label: String {
+        switch self {
+        case .scratch: "Write"
+        case .completion: "Complete"
+        case .debugging: "Debug"
+        case .tracing: "Trace"
+        case .explain: "Explain"
+        }
+    }
+    /// Rough minutes, for fitting a session into its length.
+    public var minutes: Double {
+        switch self {
+        case .scratch: 6
+        case .completion: 4
+        case .debugging: 5
+        case .tracing: 2
+        case .explain: 2
+        }
+    }
+    /// Kinds where you write or fix code and run tests.
+    public var runsCode: Bool { self == .scratch || self == .completion || self == .debugging }
+}
+
+/// A multiple-choice question for tracing: one call, the right return value, and wrong values that buggy versions really return.
+public struct TraceQuestion: Codable, Sendable, Equatable {
+    public var call: String
+    public var options: [String]
+    public var answer: Int
+
+    public init(call: String, options: [String], answer: Int) {
+        self.call = call
+        self.options = options
+        self.answer = answer
+    }
+
+    /// Picks the test whose buggy outputs give the most distinct wrong options, and shuffles them by `seed`.
+    /// `outputs[test]` is the reference's value; `bugOutputs[test]` the values of each bug. Nil without 2 wrong options.
+    public static func make(calls: [String], outputs: [String?], bugOutputs: [[String?]], seed: UInt64) -> TraceQuestion? {
+        var best: (call: String, right: String, wrong: [String])?
+        for (i, call) in calls.enumerated() where i < outputs.count {
+            guard let right = outputs[i], right.count <= 200 else { continue }
+            var wrong: [String] = []
+            for b in bugOutputs where i < b.count { if let v = b[i], v != right, !wrong.contains(v), v.count <= 200 { wrong.append(v) } }
+            if wrong.count > (best?.wrong.count ?? 1) { best = (call, right, wrong) }
+        }
+        guard let best else { return nil }
+        var rng = Stable.Random(seed: seed)
+        let options = ([best.right] + best.wrong.prefix(3)).shuffled(using: &rng)
+        return TraceQuestion(call: best.call, options: options, answer: options.firstIndex(of: best.right)!)
+    }
 }
 
 /// One go at an exercise, from opening it to closing it.
@@ -39,6 +96,13 @@ public struct PracticeAttempt: Codable, Sendable, Identifiable, Equatable {
     public var kind: ExerciseKind
     /// Which blank, for completion.
     public var blank: Int?
+    /// Which bug, for debugging.
+    public var bug: Int?
+    /// For tracing: the question and what you chose.
+    public var trace: TraceQuestion?
+    public var choice: Int?
+    /// Asked "Explain my mistake" (R4.5): counts as a hint.
+    public var explained = 0
     /// Seeds for the random cases: new data on every attempt (R2.4).
     public var seeds: [Int]
     public var confidence: Confidence?
@@ -70,18 +134,34 @@ public struct PracticeAttempt: Codable, Sendable, Identifiable, Equatable {
         self.seeds = seeds
     }
 
-    public var solved: Bool { !shownSolution && runs.contains(where: \.allPassed) }
+    public var solved: Bool {
+        switch kind {
+        case .tracing: return choice != nil && choice == trace?.answer
+        case .explain: return (elaborationScore ?? 0) >= 0.6
+        default: return !shownSolution && runs.contains(where: \.allPassed)
+        }
+    }
     /// Help is open after a real try: one run, or a line of what you'd attempt (L5.2).
     public var helpUnlocked: Bool { !runs.isEmpty || !(plan ?? "").trimmingCharacters(in: .whitespaces).isEmpty }
     public var failedRuns: Int { runs.filter { !$0.allPassed }.count }
     /// Sure, and the first run failed (L7.2).
-    public var sureButWrong: Bool { confidence == .sure && runs.first.map { !$0.allPassed } == true }
-    /// Hints and peeks, which lower the score (R5.2).
-    public var helpUsed: Int { hints + (peeked ? 1 : 0) }
+    public var sureButWrong: Bool { confidence == .sure && firstTryRight == false }
+    /// Whether the first try was right: the first run passed, the first choice was right. Nil before trying.
+    public var firstTryRight: Bool? {
+        switch kind {
+        case .tracing: return choice.map { $0 == trace?.answer }
+        case .explain: return elaborationScore.map { $0 >= 0.6 }
+        default: return runs.first.map(\.allPassed)
+        }
+    }
+    /// Hints, peeks and "Explain my mistake", which lower the score (R5.2).
+    public var helpUsed: Int { hints + (peeked ? 1 : 0) + explained }
 
     /// R5.2: the share of tests passed on the first run, or 0.75 if it only passes later;
     /// minus 20% per hint or peek. A shown solution scores 0.
     public var computedScore: Double {
+        if kind == .tracing { return solved ? 1 : 0 }
+        if kind == .explain { return elaborationScore ?? 0 }
         guard !shownSolution, let first = runs.first else { return 0 }
         var s = first.allPassed ? 1 : solved ? max(first.share, 0.75) : first.share
         s *= max(0, 1 - 0.2 * Double(helpUsed))
@@ -108,6 +188,19 @@ public struct PracticeExercise: Codable, Sendable, Identifiable, Equatable {
     public var spec: PracticeSpec?
     /// Blanks whose blanked version fails (from `SpecCheck`), for completion.
     public var goodBlanks: [Int] = []
+    /// Bugs the tests catch (from `SpecCheck`), for debugging and tracing.
+    public var goodBugs: [Int] = []
+    /// The rung of the ladder (R5.4): 0 from scratch, 1 tracing or debugging, 2 from scratch with new data, 3 harder variant.
+    public var level = 0
+    /// Successes in a row, each on a different day, at this level.
+    public var streak = 0
+    public var lastSuccess: Date?
+    /// One schedule per activity (R5.3), for the why-question and for the skills each kind trains.
+    public var activities: [ExerciseKind: ReviewSchedule] = [:]
+    /// Made as a harder version of another exercise.
+    public var variantOf: UUID?
+    /// A harder variant has been asked for, so it isn't asked for twice.
+    public var harderRequested = false
     /// When you first tried it. Nil until then.
     public var firstMet: Date?
     /// Nil until the first meeting; the first scheduled try is the next day (L2.1).
@@ -133,10 +226,22 @@ public struct PracticeExercise: Codable, Sendable, Identifiable, Equatable {
     }
     public var isNew: Bool { firstMet == nil }
 
-    /// What the next attempt asks: completion after a try that wasn't solved, when a blank works (R5.4).
+    public static let maxLevel = 3
+
+    /// What the next coding attempt asks (R5.4): completion after a try that wasn't solved, when a blank works;
+    /// otherwise by level, alternating tracing and debugging on level 1.
     public var nextKind: ExerciseKind {
-        if let last = attempts.last(where: { $0.finishedAt != nil }), !last.solved, !goodBlanks.isEmpty { return .completion }
-        return .scratch
+        let done = attempts.filter { $0.finishedAt != nil && $0.kind != .explain }
+        if let last = done.last, !last.solved, !goodBlanks.isEmpty, last.kind != .completion { return .completion }
+        guard level == 1, goodBugs.count >= 1 else { return .scratch }
+        let lastWasTrace = done.last?.kind == .tracing
+        return lastWasTrace || goodBugs.count < 2 ? .debugging : .tracing
+    }
+
+    /// The why-question is due on its own schedule once it has been asked (L4.3, R5.3).
+    public func explainDue(at now: Date) -> Bool {
+        guard isReady, let s = activities[.explain] else { return false }
+        return s.due <= now
     }
 
     /// Seeds no earlier attempt used, so the random data is new (R2.4).
@@ -147,14 +252,17 @@ public struct PracticeExercise: Codable, Sendable, Identifiable, Equatable {
 
     public func newAttempt(at now: Date, kind: ExerciseKind? = nil) -> PracticeAttempt {
         let kind = kind ?? nextKind
-        let blank = kind == .completion ? goodBlanks[attempts.count % max(1, goodBlanks.count)] : nil
-        return PracticeAttempt(startedAt: now, kind: kind, blank: goodBlanks.isEmpty ? nil : blank, seeds: nextSeeds)
+        var a = PracticeAttempt(startedAt: now, kind: kind, seeds: nextSeeds)
+        if kind == .completion, !goodBlanks.isEmpty { a.blank = goodBlanks[attempts.count % goodBlanks.count] }
+        if kind == .debugging, !goodBugs.isEmpty { a.bug = goodBugs[attempts.count % goodBugs.count] }
+        return a
     }
 
     /// What the editor starts with: never your earlier solution (L1.2).
     public func startingCode(for a: PracticeAttempt) -> String {
         guard let spec else { return "" }
         if a.kind == .completion, let b = a.blank, let code = spec.blanked(b) { return code }
+        if a.kind == .debugging, let b = a.bug, let code = spec.withBug(b) { return code }
         return spec.starter
     }
 
@@ -167,12 +275,28 @@ public struct PracticeExercise: Codable, Sendable, Identifiable, Equatable {
         case scheduled(due: Date, score: Double)
     }
 
-    /// Records a finished attempt and moves the schedule (L2.1, R5.2, R5.3).
+    /// Records a finished attempt and moves the schedules and the level (L2.1, R5.2, R5.3, R5.4).
     @discardableResult
     public mutating func finish(_ attempt: PracticeAttempt, at now: Date, calendar: Calendar = .current) -> Outcome {
         var a = attempt
         a.finishedAt = now
         a.score = a.computedScore
+        if a.kind == .explain {
+            // Recall without code: only its own schedule moves.
+            var s = activities[.explain] ?? ReviewSchedule(createdAt: now)
+            let tooSoon = s.lastReview.map { now.timeIntervalSince($0) < 86_400 } ?? false
+            s.record(score: a.score!, at: now)
+            activities[.explain] = s
+            a.scheduled = true
+            attempts.append(a)
+            return tooSoon ? .tooSoon(due: s.due) : .scheduled(due: s.due, score: a.score!)
+        }
+        // The why-question asked after passing comes back on its own (skipped: tomorrow).
+        if a.elaborationScore != nil || a.elaborationSkipped {
+            var s = activities[.explain] ?? ReviewSchedule(createdAt: calendar.startOfDay(for: now))
+            if let score = a.elaborationScore, !calendar.isDate(a.startedAt, inSameDayAs: firstMet ?? a.startedAt) { s.record(score: score, at: now) }
+            activities[.explain] = s
+        }
         let first = firstMet ?? a.startedAt
         if firstMet == nil { firstMet = first }
         if schedule == nil { schedule = ReviewSchedule(createdAt: calendar.startOfDay(for: first)) }
@@ -184,6 +308,18 @@ public struct PracticeExercise: Codable, Sendable, Identifiable, Equatable {
         let tooSoon = schedule!.lastReview.map { now.timeIntervalSince($0) < 86_400 } ?? false
         a.scheduled = true
         schedule!.record(score: a.score!, at: now)
+        var own = activities[a.kind] ?? ReviewSchedule(createdAt: now)
+        own.record(score: a.score!, at: now)
+        activities[a.kind] = own
+        // Two successes in a row, a day or more apart, move up; a failure moves down (R5.4).
+        if a.solved && a.helpUsed == 0 && !tooSoon {
+            if lastSuccess.map({ !calendar.isDate($0, inSameDayAs: now) }) ?? true { streak += 1 }
+            lastSuccess = now
+            if streak >= 2 { level = min(Self.maxLevel, level + 1); streak = 0 }
+        } else if !a.solved {
+            level = max(0, level - 1)
+            streak = 0
+        }
         if a.sureButWrong {
             // Sure but wrong: back sooner, at least a day away (R5.3).
             let gap = schedule!.due.timeIntervalSince(now)
@@ -261,5 +397,63 @@ public enum PracticeDetector {
         let lower = Set(words.map { $0.trimmingCharacters(in: .punctuationCharacters).lowercased() })
         signals += min(2, lower.intersection(keywords.map { $0.lowercased() }).count)
         return signals >= 3
+    }
+}
+
+// MARK: - Reading older files
+
+/// Fields added later are missing from files written before them, so they decode to their defaults.
+extension ExerciseKind: CodingKeyRepresentable {}
+
+extension PracticeAttempt {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(startedAt: try c.decode(Date.self, forKey: .startedAt), kind: try c.decode(ExerciseKind.self, forKey: .kind),
+                  seeds: try c.decodeIfPresent([Int].self, forKey: .seeds) ?? [])
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? id
+        blank = try c.decodeIfPresent(Int.self, forKey: .blank)
+        bug = try c.decodeIfPresent(Int.self, forKey: .bug)
+        trace = try c.decodeIfPresent(TraceQuestion.self, forKey: .trace)
+        choice = try c.decodeIfPresent(Int.self, forKey: .choice)
+        explained = try c.decodeIfPresent(Int.self, forKey: .explained) ?? 0
+        confidence = try c.decodeIfPresent(Confidence.self, forKey: .confidence)
+        runs = try c.decodeIfPresent([Run].self, forKey: .runs) ?? []
+        hints = try c.decodeIfPresent(Int.self, forKey: .hints) ?? 0
+        peeked = try c.decodeIfPresent(Bool.self, forKey: .peeked) ?? false
+        plan = try c.decodeIfPresent(String.self, forKey: .plan)
+        teacherQuestions = try c.decodeIfPresent(Int.self, forKey: .teacherQuestions) ?? 0
+        shownSolution = try c.decodeIfPresent(Bool.self, forKey: .shownSolution) ?? false
+        rewrote = try c.decodeIfPresent(Bool.self, forKey: .rewrote) ?? false
+        code = try c.decodeIfPresent(String.self, forKey: .code) ?? ""
+        elaboration = try c.decodeIfPresent(String.self, forKey: .elaboration)
+        elaborationScore = try c.decodeIfPresent(Double.self, forKey: .elaborationScore)
+        elaborationSkipped = try c.decodeIfPresent(Bool.self, forKey: .elaborationSkipped) ?? false
+        usedConcept = try c.decodeIfPresent(Bool.self, forKey: .usedConcept)
+        finishedAt = try c.decodeIfPresent(Date.self, forKey: .finishedAt)
+        scheduled = try c.decodeIfPresent(Bool.self, forKey: .scheduled) ?? false
+        score = try c.decodeIfPresent(Double.self, forKey: .score)
+    }
+}
+
+extension PracticeExercise {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(createdAt: try c.decode(Date.self, forKey: .createdAt), passage: try c.decode(String.self, forKey: .passage),
+                  sourceTitle: try c.decodeIfPresent(String.self, forKey: .sourceTitle), sourceURL: try c.decodeIfPresent(String.self, forKey: .sourceURL))
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? id
+        state = try c.decode(State.self, forKey: .state)
+        spec = try c.decodeIfPresent(PracticeSpec.self, forKey: .spec)
+        goodBlanks = try c.decodeIfPresent([Int].self, forKey: .goodBlanks) ?? []
+        goodBugs = try c.decodeIfPresent([Int].self, forKey: .goodBugs) ?? []
+        level = try c.decodeIfPresent(Int.self, forKey: .level) ?? 0
+        streak = try c.decodeIfPresent(Int.self, forKey: .streak) ?? 0
+        lastSuccess = try c.decodeIfPresent(Date.self, forKey: .lastSuccess)
+        activities = try c.decodeIfPresent([ExerciseKind: ReviewSchedule].self, forKey: .activities) ?? [:]
+        variantOf = try c.decodeIfPresent(UUID.self, forKey: .variantOf)
+        harderRequested = try c.decodeIfPresent(Bool.self, forKey: .harderRequested) ?? false
+        firstMet = try c.decodeIfPresent(Date.self, forKey: .firstMet)
+        schedule = try c.decodeIfPresent(ReviewSchedule.self, forKey: .schedule)
+        attempts = try c.decodeIfPresent([PracticeAttempt].self, forKey: .attempts) ?? []
+        reported = try c.decodeIfPresent(Bool.self, forKey: .reported) ?? false
     }
 }
