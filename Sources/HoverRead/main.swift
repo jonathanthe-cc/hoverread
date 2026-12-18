@@ -181,6 +181,27 @@ if let i = CommandLine.arguments.firstIndex(of: "--read-link"), CommandLine.argu
     }
 }
 
+// `HoverRead --blog-check <url>...`: loads each page like "Make a lesson from a link" and says whether
+// an automatic skim would start on it, and why.
+if let i = CommandLine.arguments.firstIndex(of: "--blog-check"), CommandLine.arguments.count > i + 1 {
+    MainActor.assumeIsolated {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+        Task { @MainActor in
+            for arg in CommandLine.arguments[(i + 1)...] {
+                guard let url = LinkReader.normalize(arg) else { print("\(arg): bad address"); continue }
+                do {
+                    let page = try await LinkReader().read(url)
+                    let v = BlogDetector.check(url: arg, title: page.title, text: page.text)
+                    print("\(v.isBlog ? "SKIM" : "skip")  score \(v.score)  \(page.words) words  \(arg)\n      \(v.reasons.joined(separator: ", "))")
+                } catch { print("\(arg): \(error.localizedDescription)") }
+            }
+            exit(0)
+        }
+        app.run()
+    }
+}
+
 // `HoverRead --obsidian-export <vault>`: writes the saved lessons (and graph, if built) into a vault folder.
 if let i = CommandLine.arguments.firstIndex(of: "--obsidian-export"), CommandLine.arguments.count > i + 1 {
     MainActor.assumeIsolated {

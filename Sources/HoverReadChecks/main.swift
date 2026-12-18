@@ -1129,5 +1129,30 @@ do {
     check("explain my mistake sends the code and failures, not the reference", [mistake.contains("expected 1, got 2"), mistake.contains("out[r.Region] += r.Amount")], [true, false])
 }
 
+// MARK: Blog posts (automatic skim)
+do {
+    let para = "This is a sentence in a long post that explains how the team moved a service and what they learned along the way. "
+    let post = (0..<6).map { "## Part \($0)\n" + String(repeating: para, count: 6) }.joined(separator: "\n")
+    func blog(_ url: String?, _ text: String = post) -> Bool { BlogDetector.check(url: url, title: nil, text: text).isBlog }
+    check("blog: a dated post on a blog subdomain", blog("https://blog.example.com/2024/05/why-we-left-kubernetes"), true)
+    check("blog: a Substack post", blog("https://someone.substack.com/p/notes-on-writing"), true)
+    check("blog: a /blog/ slug on any site", blog("https://example.com/blog/how-we-cut-build-times-in-half"), true)
+    check("blog: medium with a slug", blog("https://medium.com/@a/on-type-systems-and-tests-3f2a1b"), true)
+    check("blog: home page is not a post", blog("https://blog.example.com/"), false)
+    check("blog: listing pages are not posts", blog("https://example.com/blog/tag/python"), false)
+    check("blog: search, mail and social are never posts",
+          [blog("https://www.google.com/search?q=go"), blog("https://mail.google.com/mail/u/0"), blog("https://x.com/a/status/1"),
+           blog("https://www.reddit.com/r/golang/comments/abc/some-long-thread-title")], [false, false, false, false])
+    check("blog: a blog on a docs site", blog("https://go.dev/blog/range-functions"), true)
+    check("blog: a month name in the date", BlogDetector.isDatedPath(["2024", "dec", "31", "llms-in-2024"]), true)
+    check("blog: docs are not posts", blog("https://docs.python.org/3/tutorial/classes.html"), false)
+    check("blog: a long page with a plain address isn't enough", blog("https://example.com/pricing"), false)
+    check("blog: too short to be worth a skim", blog("https://blog.example.com/2024/05/short-note-here", String(repeating: para, count: 3)), false)
+    check("blog: a post address with little text yet is worth a second look",
+          BlogDetector.check(url: "https://blog.example.com/2024/05/loading-post-here", title: nil, text: "Loading").worthRetry, true)
+    check("blog: not a web page", blog(nil), false)
+    check("blog: a fragment doesn't make a new page", BlogDetector.pageAddress("https://a.com/p/x#part-2"), "https://a.com/p/x")
+}
+
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)
