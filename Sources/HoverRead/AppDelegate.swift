@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var reading: CapturedSelection?
     private var skimTask: Task<Void, Never>?
     private var review: ReviewCenter!
+    private var practice: PracticeCenter!
     private var notes: NotesCenter!
     private var ask: AskPanel!
     private var cancellables = Set<AnyCancellable>()
@@ -79,6 +80,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .tooShort: return "Too short for cards"
             }
         }
+        practice = PracticeCenter()
+        bar.onPractice = { [weak self] sel in self?.startPractice(text: sel.text, title: sel.pageTitle ?? sel.windowTitle, url: sel.url) ?? "" }
         bar.onSpeak = { [weak self] sel in
             self?.reading = sel
             self?.review.listening(to: sel)
@@ -204,6 +207,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let reviewItem = item(dueCount > 0 ? "Review lessons… (\(dueCount) due)" : "Review lessons…", #selector(openReview))
         reviewItem.image = NSImage(systemSymbolName: "rectangle.stack", accessibilityDescription: nil)
         menu.addItem(reviewItem)
+        let practiceDue = practice.due.count
+        let practiceItem = item(practiceDue > 0 ? "Practice… (\(practiceDue) due)" : "Practice…", #selector(openPractice))
+        practiceItem.image = NSImage(systemSymbolName: "chevron.left.forwardslash.chevron.right", accessibilityDescription: nil)
+        menu.addItem(practiceItem)
         menu.addItem(item("Make a lesson from a link…", #selector(lessonFromLink)))
         addReviewMenu(to: menu)
         addObsidianMenu(to: menu)
@@ -495,6 +502,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                  windowTitle: r.title, source: .clipboard, label: r.title)
     }
 
+    // MARK: - Practice
+
+    @objc private func openPractice() { practice.openWindow() }
+
+    /// Starts an exercise from a passage, after a one-time notice of what is sent to Google (R7.2).
+    private func startPractice(text: String, title: String?, url: String?) -> String {
+        guard GeminiClient.apiKey() != nil else { return "Practice needs a Gemini key: see Settings" }
+        if !practice.noticeShown {
+            let alert = NSAlert()
+            alert.messageText = "Practice sends this passage to Google"
+            alert.informativeText = "Gemini writes an exercise from the passage you selected. Later it also gets your explanations (to grade them) and your questions to the teacher. Your code, reflections, confidence and scores stay on this Mac."
+            alert.addButton(withTitle: "Make an exercise")
+            alert.addButton(withTitle: "Cancel")
+            NSApp.activate(ignoringOtherApps: true)
+            guard alert.runModal() == .alertFirstButtonReturn else { return "Cancelled" }
+            practice.noticeShown = true
+        }
+        return practice.make(text: text, title: title, url: url)
+    }
+
     private func saveReadingForReview() -> String {
         guard let sel = currentReading else { return "" }
         switch review.add(sel, automatic: false) {
@@ -741,6 +768,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch (r.method, r.path) {
         case ("GET", "/v1/status"):
             return (200, ["speaking": speech.isSpeaking, "lessons": review.lessons.count, "due": review.due.count, "notes": notes.total,
+                          "practiceDue": practice.due.count, "practiceMaking": practice.making.count,
                           "accessibility": AXIsProcessTrusted()])
         case ("POST", "/v1/speak"):
             guard let text = r.json?["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -774,7 +802,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             if let url = json["url"] as? String { return await addLesson(fromLink: url, openWindow: false) }
             return (400, ["error": "Send {\"url\": \"...\"} or {\"text\": \"...\", \"title\": \"...\"}"])
-        case (_, "/v1/status"), (_, "/v1/speak"), (_, "/v1/stop"), (_, "/v1/read-article"), (_, "/v1/lessons"):
+        case ("POST", "/v1/practice"):
+            let json = r.json ?? [:]
+            guard let text = json["text"] as? String, text.split(whereSeparator: \.isWhitespace).count >= PracticeDetector.minimumWords
+            else { return (400, ["error": "Send {\"text\": \"...\"} with \(PracticeDetector.minimumWords) words or more"]) }
+            guard GeminiClient.apiKey() != nil else { return (422, ["error": "Practice needs a Gemini key"]) }
+            practice.noticeShown = true // asking for it through the API is consent enough
+            return (202, ["status": practice.make(text: text, title: json["title"] as? String, url: json["url"] as? String)])
+        case (_, "/v1/status"), (_, "/v1/speak"), (_, "/v1/stop"), (_, "/v1/read-article"), (_, "/v1/lessons"), (_, "/v1/practice"):
             return (405, ["error": "Method not allowed"])
         default:
             return (404, ["error": "Unknown endpoint"])

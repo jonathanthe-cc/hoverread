@@ -95,7 +95,7 @@ Still to come (M3b): Review cards get the confidence keys (L7.1), and Review ses
 ## 4. Goals and non-goals
 
 ### Goals
-1. From any suitable selection, a runnable, verified coding exercise in under 15 s.
+1. From any suitable selection, a runnable, verified coding exercise, made in the background (about 2 minutes, §8) and announced when ready.
 2. Every exercise follows the loop in §3.1.
 3. Grade code by running it, and explanations against key points.
 4. Bring concepts back after a gap, as different exercises, mixed with others.
@@ -113,7 +113,7 @@ Still to come (M3b): Review cards get the confidence keys (L7.1), and Review ses
 
 | # | Scenario | Expected result |
 |---|---|---|
-| P1 | Highlight a paragraph on pandas `groupby`; Practice | Within ~10 s, a Practice window without the passage: "Total sales by region", sample data, a starter function, visible and hidden tests. Nothing mentions `groupby`. |
+| P1 | Highlight a paragraph on pandas `groupby`; Practice | "Making an exercise"; about 2 minutes later a card says it's ready, with **Start now** and **Later**. Start now opens the Practice window without the passage: "Total sales by region", sample data, a starter function, visible and hidden tests. Nothing mentions `groupby`. |
 | P1b | Highlight a paragraph on Go's slices or `sync.WaitGroup`; Practice | The same loop in Go. If Go isn't installed, the window says so and links to the official installer. |
 | P2 | Write an answer, press ⌘↩ | It asks how sure you are, then runs in about a second. Each test shows pass or fail, expected and actual values, and errors with their line. |
 | P3 | Wrong first try | No penalty. Hints are now available: the approach, then how to call it, then nearly the line. After two failed runs, it offers the problem as completion. |
@@ -165,7 +165,8 @@ Still to come (M3b): Review cards get the confidence keys (L7.1), and Review ses
 | ID | Requirement |
 |---|---|
 | R4.1 | Practice has its own window and menu item next to Review: "Review (12 due)…" and "Practice (3 due)…". The local API reports both counts. |
-| R4.2 | Left: the task, visible tests, and hints once unlocked (L5.2). Right: a code editor (CodeMirror 6 in a web view; ⌘↩ runs, ⌘/ comments), then results. Light and dark. |
+| R4.2 | Left: the task, visible tests, and hints once unlocked (L5.2). Middle: a code editor (CodeMirror 6 in a web view, bundled; ⌘↩ runs, ⌘/ comments), then results. Light and dark. |
+| R4.2b | **Teacher** (optional third column, off by default): a chat on the fast model (`gemini-3.5-flash-lite`) that breaks ideas down into small, plain steps. It never gives the answer, a hint, the tool the exercise needs (until solved, or until you name it), or code for the task, and doesn't review your code. Its replies are checked on the Mac and replaced with a refusal if they contain a line of the reference or name the tool. It gets the task and the concept, never your code. Questions are counted, not scored as hints. |
 | R4.3 | Results: a row per test, expected next to actual, errors linked to their line, and how the result compares with your confidence (L7.2). |
 | R4.4 | After passing: the elaboration question (L4.1), then the reference next to your solution, the concept's name and source link, and when it comes back. |
 | R4.5 | **Explain my mistake** (after a failed run) sends the task, your code and the failing output. It returns a nudge, never the solution. Counts as a hint. |
@@ -196,14 +197,14 @@ Still to come (M3b): Review cards get the confidence keys (L7.1), and Review ses
 | ID | Requirement |
 |---|---|
 | R7.1 | Gemini only, with two model settings: the existing fast one, and a **strong** one for specs. Spec prompts and parsing stay apart from the network code, so another provider can be added later. |
-| R7.2 | Sent to Google: the selected passage (Practice), names of concepts you've practised (matching and elaboration), your typed explanations (grading), and your code with its failing output (only for "Explain my mistake"). Never sent: other pages, files, reflections, confidence or scores. Listed in the README, with a one-time notice on first Practice. |
+| R7.2 | Sent to Google: the selected passage (Practice), names of concepts you've practised (matching and elaboration), your typed explanations (grading), your questions to the teacher with the exercise's task (R4.2b), and your code with its failing output (only for "Explain my mistake"). Never sent: other pages, files, reflections, confidence or scores. Listed in the README, with a one-time notice on first Practice. |
 | R7.3 | Specs, attempts, solutions and reflections are stored in `Application Support/HoverRead/practice/`, exportable as JSON. |
 
 ## 7. Non-functional requirements
 
 | Area | Target |
 |---|---|
-| Selection → exercise on screen | p50 under 10 s, p90 under 20 s |
+| Selection → exercise ready | in the background; about 2–3 minutes on `gemini-3.8-flash` (§8) |
 | Verified specs | ≥ 90% within one repair; none shown whose reference fails |
 | Concept name leaked in a shown exercise | 0 |
 | Python run | ≤ 0.5 s without pandas, ≤ 1.5 s with it, after the first run |
@@ -239,7 +240,7 @@ The set is `Tools/PracticeSet`: 15 Python passages, 14 Go, 3 with nothing to pro
 - **Go passes with `gemini-3.8-flash`, narrowly.** The miss was struct embedding, which the model said can't be practised. Fan-out wasn't answered. One more failure would put it below 90%.
 - **Python isn't decided.** It needs a full run on `gemini-3.8-flash`. A second free key gave one exercise out of 15 passages: seven requests ran past 5 minutes and the other seven met the daily limit.
 - **The numbers flatter.** The prompt and checks were tuned on the same passages, and most of the Go run used the version before the last fixes.
-- **An exercise takes 2 to 3 minutes** with the stronger model, and four requests hit the 4-minute limit, so exercises must be made in the background.
+- **An exercise takes 2 to 3 minutes** with the stronger model, and several requests ran past the 5-minute limit, so exercises are made in the background (P1).
 - **The free tier isn't enough for the stronger models.** They often answered "high demand" or not at all, and the failed tries seem to count towards the daily limit. Measure again with a paid key before relying on it.
 - **A free key allows 20 requests a day** for each of the two stronger models: at most 20 new exercises, fewer with repairs.
 - **Passing doesn't prove the concept was used.** A loop without goroutines passes the WaitGroup exercise. M1 should check the answer for the concept's blanks or ask, and always show the reference afterwards.
@@ -247,12 +248,21 @@ The set is `Tools/PracticeSet`: 15 Python passages, 14 Go, 3 with nothing to pro
 - Checking a spec takes under 1 s in Python and typically 1–4 s in Go, where every bug is compiled.
 - Go tests run in a small harness of HoverRead's own, not the `testing` package, so results have the same shape as Python's. The race detector isn't used.
 
+### 8b. M1 as built
+
+- The action bar's **</>** button appears for 15+ words that look like code (code names, keywords, a documentation site). It starts the exercise in the background; a card at the top right says when it's ready or why it couldn't be made. The menu shows "Practice… (n due)". `POST /v1/practice` does the same.
+- The window lists what's due, being made, failed (with **Try again**) and coming back later. The default language for language-neutral passages is chosen there.
+- The loop follows §3.1: confidence before the first run (keys 1–3), runs with new random data per attempt, hints and peek after a try or an "I have no idea" line, fill-in-the-blank offered after two failed runs, show solution then rewrite from memory, the explain-why question graded by Gemini, then the reference beside yours, the concept, and when it comes back.
+- A passing answer that doesn't contain the blanks' key call or keyword (`wg.Add`, `groupby`, `defer`) gets a warning. When the blanks have none, there's no verdict.
+- Not yet: Explain my mistake (R4.5), mixed sessions and reflection (M2), the Python M0 result.
+- `HoverRead --practice-demo <record.json> --auto <folder>` walks an M0 exercise through the whole loop and saves a picture of each step. It ran on WaitGroup (Go) and nested comprehensions (Python).
+
 ## 9. Milestones
 
 | Milestone | Scope | Done when |
 |---|---|---|
 | **M0 Spec test** (in progress: Go passes, Python still to run, §8) | `--practice passage.txt`: write a spec with Gemini, run and repair it in the Python and Go sandboxes, check for leaks. About 30 mixed passages. No UI. | Success rate and times measured **per language**. A language below 90% after prompt tuning doesn't ship; if neither passes, stop. |
-| **M1 One exercise** | Practice button, window, run, confidence, hints after a try, completion as the fallback, elaboration, saved attempts, next-day due date | P1–P4, P6, P8, P9 |
+| **M1 One exercise** (built, §8b) | Practice button, window, run, confidence, hints after a try, completion as the fallback, elaboration, saved attempts, next-day due date | P1–P4, P6, P8, P9 |
 | **M2 Mixed sessions** | Debugging, tracing and harder variants; new data per review; schedules per activity; interleaving; reflection | P5, P7 |
 | **M3 Review changes** | Mixed cards, hidden summaries, questions instead of passages on Home (§3.3) | **Done, built first** |
 | **M3b Review: confidence and reflection** | Confidence keys on cards (L7.1), reflection after a session (L6.1) | Shares its design with M1 and M2 |
@@ -294,6 +304,12 @@ Made by the user (2026-12-17):
 5. Go is in the first release, next to Python, because the user wants to study it. It needs the official toolchain.
 6. The three Review changes in §3.3 come first.
 7. If TypeScript is added, type errors block running.
+
+Made by the user (2026-12-18), after seeing the flow:
+1. A ready exercise offers both **Start now** and **Later**.
+2. Two columns, plus an optional third for the teacher (R4.2b).
+3. CodeMirror for the editor.
+4. A free key's 20 new exercises a day is enough.
 
 Proposed, to confirm:
 1. SQL after Python and Go; TypeScript later.

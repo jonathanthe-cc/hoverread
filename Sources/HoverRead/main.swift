@@ -72,6 +72,14 @@ if CommandLine.arguments.contains("--practice") || CommandLine.arguments.contain
     PracticeTool.run(CommandLine.arguments)
 }
 
+// `HoverRead --practice-demo <record.json> [--auto <folder>]`: the Practice window on an M0 exercise (see PracticeDemo).
+if CommandLine.arguments.contains("--practice-demo") {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
+    MainActor.assumeIsolated { PracticeDemo.start(CommandLine.arguments) }
+    app.run()
+}
+
 // `HoverRead --review-gemini <page.txt>`: asks Gemini for cards for a page and grades a sample answer.
 if let i = CommandLine.arguments.firstIndex(of: "--review-gemini"), CommandLine.arguments.count > i + 1 {
     let text = (try? String(contentsOfFile: CommandLine.arguments[i + 1], encoding: .utf8)) ?? ""

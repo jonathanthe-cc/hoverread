@@ -82,6 +82,7 @@ open "hoverread://lesson?url=https://example.com/post"
 | `POST /v1/read-article` | reads the article in the front browser window, like ⌃⌥W |
 | `GET /v1/lessons` | your lessons, with summaries and due dates |
 | `POST /v1/lessons` | `{"url": "..."}` or `{"text": "...", "title": "..."}` makes a lesson |
+| `POST /v1/practice` | `{"text": "...", "title": "...", "url": "..."}` makes a practice exercise in the background |
 
 Links: `hoverread://speak?text=…`, `stop`, `review`, `lesson?url=…`, `read-clipboard`, `notes`.
 
@@ -122,15 +123,22 @@ build/HoverRead.app/Contents/MacOS/HoverRead --self-test   # silent end-to-end s
 .build/debug/HoverRead --render-transcript /tmp/shots [book.pdf n]  # the transcript mini player as PNGs (with a PDF: chapter n and its contents)
 ```
 
-Developer tests for the planned Practice feature (not in the app yet):
+### Practice (in progress)
+
+Select a passage about Python or Go and press **</>** in the action bar. HoverRead asks Gemini for an exercise in the background (about 2 minutes), runs it in a sandbox to check it works, and shows a card when it's ready. In the Practice window (menu: **Practice…**) you write the answer from memory, say how sure you are, run the tests on your Mac, and explain why it works. Hints open after your first try. An optional **Teacher** column explains ideas without giving answers or hints. Exercises come back the next day and later, as new problems with new data.
+
+What Practice sends to Google: the passage, your explanations (for grading), and your questions to the teacher with the exercise's task. Your code, confidence and scores stay on the Mac. Go exercises need the official Go toolchain; Python ones install a private Python with numpy and pandas on first use (about 200 MB, needs `uv`).
+
+Developer commands:
 
 ```sh
 .build/debug/HoverRead --practice-setup                     # a private Python with numpy and pandas (about 200 MB, needs uv)
 .build/debug/HoverRead --practice passage.txt [python|go]   # one exercise from a passage, checked by running it offline in a sandbox
 .build/debug/HoverRead --practice-set passages.json out/    # a whole set; run again to fill in what failed (see Tools/PracticeSet)
+.build/debug/HoverRead --practice-demo out/go-maps.json --auto shots/   # walks one exercise through the window, with pictures
 ```
 
-They send the passage to Google with your Gemini key. Go exercises need the official Go toolchain.
+The code editor is CodeMirror 6, bundled in `Resources/editor`. To rebuild it: `cd Tools/editor && npm install && npm run build`.
 
 ## Getting the TTS model
 The model is gated and **not** included in this repo.

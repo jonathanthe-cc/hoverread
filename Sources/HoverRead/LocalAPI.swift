@@ -11,6 +11,7 @@ import HoverReadCore
 ///     POST /v1/read-article        reads the article in the front browser window (like ⌃⌥W)
 ///     GET  /v1/lessons             your lessons
 ///     POST /v1/lessons             {"url": "..."} or {"text": "...", "title": "...", "url": "..."}
+///     POST /v1/practice            {"text": "...", "title": "...", "url": "..."} makes a practice exercise in the background
 @MainActor
 final class LocalAPI {
     static let port: UInt16 = 47_823

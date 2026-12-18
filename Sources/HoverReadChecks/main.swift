@@ -986,5 +986,78 @@ if GoRunner().missing == nil {
     check("Go: a test that doesn't compile is named", [said.count, said.filter { $0.hasPrefix("Test “text”") }.count], [1, 1])
 }
 
+// MARK: Practice M1: attempts, schedule, concept use, teacher, detector
+
+do {
+    let cal = Calendar(identifier: .gregorian)
+    let day1 = cal.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 10))!
+    func run(_ p: Int, of t: Int = 6) -> PracticeAttempt.Run { .init(at: day1, passed: p, total: t, broke: false) }
+
+    var a = PracticeAttempt(startedAt: day1, kind: .scratch, seeds: [1])
+    check("practice: help is locked before a try", a.helpUnlocked, false)
+    a.plan = "I have no idea"
+    check("practice: a line of what you'd try unlocks help", a.helpUnlocked, true)
+    a = PracticeAttempt(startedAt: day1, kind: .scratch, seeds: [1]); a.runs = [run(6)]
+    check("practice: passing on the first run scores 1", a.computedScore, 1)
+    a.runs = [run(3), run(6)]
+    check("practice: passing later scores 0.75", a.computedScore, 0.75)
+    a.hints = 2
+    check("practice: each hint takes 20%", (a.computedScore * 100).rounded(), 45)
+    a.runs = [run(3)]; a.hints = 0
+    check("practice: unsolved scores the first run's share", a.computedScore, 0.5)
+    a.runs = [run(6)]; a.shownSolution = true
+    check("practice: a shown solution scores 0 and isn't solved", [a.computedScore, a.solved ? 1 : 0], [0, 0])
+
+    var ex = PracticeExercise(createdAt: day1, passage: "p")
+    ex.spec = goSpec; ex.state = .ready
+    check("practice: a new exercise is due", ex.isDue(at: day1), true)
+    var first = ex.newAttempt(at: day1)
+    check("practice: the first meeting is from scratch, starting from the starter", [first.kind == .scratch, ex.startingCode(for: first) == goSpec.starter], [true, true])
+    first.runs = [run(2), run(2)]
+    let o1 = ex.finish(first, at: day1.addingTimeInterval(600), calendar: cal)
+    let tomorrow = cal.date(from: DateComponents(year: 2026, month: 12, day: 19))!
+    check("practice: the first day is logged, not scheduled, and due tomorrow", [o1 == .firstDay(due: tomorrow), ex.attempts[0].scheduled, ex.isDue(at: day1.addingTimeInterval(3600))], [true, false, false])
+    ex.goodBlanks = [0]
+    check("practice: an unsolved try comes back as completion", ex.nextKind, .completion)
+    let second = ex.newAttempt(at: day1)
+    check("practice: completion starts from the blanked reference, with new data", [ex.startingCode(for: second).contains(PracticeSpec.blankMark), second.seeds != first.seeds], [true, true])
+
+    let day2 = day1.addingTimeInterval(86_400)
+    var b = ex.newAttempt(at: day2, kind: .scratch); b.runs = [run(6)]
+    if case .scheduled(let due, let score) = ex.finish(b, at: day2, calendar: cal) {
+        check("practice: the next day counts", [score, due > day2.addingTimeInterval(86_400) ? 1 : 0], [1, 1])
+    } else { check("practice: the next day counts", false, true) }
+    var c = ex.newAttempt(at: day2.addingTimeInterval(3600), kind: .scratch); c.runs = [run(6)]
+    if case .tooSoon = ex.finish(c, at: day2.addingTimeInterval(3600), calendar: cal) { check("practice: an hour later is too soon", true, true) }
+    else { check("practice: an hour later is too soon", false, true) }
+
+    var sure = ex; var sw = sure.newAttempt(at: day2.addingTimeInterval(5 * 86_400), kind: .scratch)
+    sw.confidence = .sure; sw.runs = [run(1), run(6)]
+    var unsure = ex; var uw = sw; uw.confidence = .fairlySure
+    sure.finish(sw, at: sw.startedAt, calendar: cal); unsure.finish(uw, at: uw.startedAt, calendar: cal)
+    check("practice: sure but wrong comes back sooner", [sw.sureButWrong, sure.schedule!.due < unsure.schedule!.due], [true, true])
+
+    var wg = goSpec; wg.blanks = ["wg.Add(1)", "defer wg.Done()"]; wg.function = "TotalBytes"
+    check("practice: key names come from the blanks", wg.keyNames(blanks: [0, 1]), ["Add", "defer"])
+    check("practice: a loop without the concept is noticed", wg.usesConcept("for _, u := range urls { total += fetch(u) } // wg.Add", blanks: [0]), false)
+    check("practice: using it is seen", wg.usesConcept("wg.Add(len(urls))", blanks: [0]), true)
+    check("practice: nothing to look for gives no verdict", goSpec.usesConcept("x", blanks: [0]), nil)
+    var gb = pySpec; gb.blanks = ["df.groupby(\"region\")[\"sales\"].sum()"]
+    check("practice: pandas calls are key names", gb.keyNames(blanks: [0]), ["groupby"])
+
+    let line = "        out[k] = out.get(k, 0) + v"
+    check("teacher: a line of the reference is refused", PracticeTeacher.guarded("Try this:\n" + line, spec: pySpec, solved: false, learnerSaid: ""), PracticeTeacher.refusal)
+    check("teacher: the tool isn't named before solving", PracticeTeacher.guarded("You could use groupby here.", spec: pySpec, solved: false, learnerSaid: "how do I sum?"), PracticeTeacher.refusal)
+    check("teacher: unless the learner named it", PracticeTeacher.guarded("Group by splits rows into groups.", spec: pySpec, solved: false, learnerSaid: "what is group by?"), "Group by splits rows into groups.")
+    check("teacher: plain explanations pass", PracticeTeacher.guarded("A dictionary maps keys to values.", spec: pySpec, solved: false, learnerSaid: ""), "A dictionary maps keys to values.")
+    let body = String(decoding: PracticeTeacher.request(spec: pySpec, history: [.init(question: "q1", answer: "a1")], question: "q2", solved: false), as: UTF8.self)
+    check("teacher: the request has the history, the rules and no reference", [body.contains("q1"), body.contains("Never give the answer"), body.contains("out.get(k, 0)")], [true, true, false])
+
+    check("detector: prose isn't code", PracticeDetector.looksLikeCode("The weather was warm and the market was busy all morning, so we walked along the river until lunch and then went home."), false)
+    check("detector: a pandas passage is", PracticeDetector.looksLikeCode("Use df.groupby(\"region\") to split the DataFrame into groups, then call .sum() on the result to aggregate each group into a single row per key."), true)
+    check("detector: a docs site counts", PracticeDetector.looksLikeCode("A WaitGroup waits for a collection of goroutines to finish. The main goroutine calls Add to set the number to wait for.", url: "https://pkg.go.dev/sync"), true)
+    check("detector: too short isn't", PracticeDetector.looksLikeCode("df.groupby(x).sum()"), false)
+}
+
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

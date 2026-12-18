@@ -19,6 +19,10 @@ final class ActionBarModel: ObservableObject {
     /// A line under the buttons: "Skimming with Apple Intelligence…", or what went wrong.
     @Published var status: String?
     @Published var busy = false
+    /// The selection looks like programming, so it can become an exercise.
+    @Published var canPractice = false
+    /// What happened when you pressed Practice, shown in place of its button.
+    @Published var practiceNote: String?
 
     /// Long enough for a skim to save time, and not a skim already.
     var canSkim: Bool {
@@ -59,6 +63,8 @@ final class ActionBar {
     var onAddNote: (CapturedSelection) -> String = { _ in "" }
     /// Opens Ask Gemini for the selection.
     var onAsk: (CapturedSelection) -> Void = { _ in }
+    /// Starts making a practice exercise; returns a short note ("Making an exercise…").
+    var onPractice: (CapturedSelection) -> String = { _ in "" }
 
     init(speech: SpeechController) {
         self.speech = speech
@@ -88,6 +94,7 @@ final class ActionBar {
                                      self.hide()
                                      self.onAsk(sel)
                                  },
+                                 onPractice: { [weak self] in self?.practice() },
                                  onResize: { [weak self] in self?.fitToContent() })
         panel.contentView = FirstClickHostingView(rootView: view)
     }
@@ -100,6 +107,8 @@ final class ActionBar {
         model.showPreview = false
         model.reviewNote = nil
         model.noteSaved = nil
+        model.practiceNote = nil
+        model.canPractice = PracticeDetector.looksLikeCode(String(selection.text.prefix(20_000)), url: selection.url)
         model.status = nil
         model.busy = false
         model.tableStyle = speech.voices.tableStyle
@@ -127,6 +136,12 @@ final class ActionBar {
     private func saveForReview() {
         guard let sel = model.selection else { return }
         model.reviewNote = onSaveForReview(sel)
+        DispatchQueue.main.async { self.fitToContent() }
+    }
+
+    private func practice() {
+        guard let sel = model.selection else { return }
+        model.practiceNote = onPractice(sel)
         DispatchQueue.main.async { self.fitToContent() }
     }
 
@@ -201,6 +216,7 @@ private struct ActionBarView: View {
     let onSkim: () -> Void
     let onAddNote: () -> Void
     let onAsk: () -> Void
+    let onPractice: () -> Void
     let onResize: () -> Void
 
     var body: some View {
@@ -246,6 +262,16 @@ private struct ActionBarView: View {
                 } else {
                     BarButton(title: nil, symbol: "rectangle.stack.badge.plus",
                               help: "Save for review: makes flashcards from this and reminds you to review them", action: onSaveForReview)
+                }
+                if let note = model.practiceNote {
+                    Label(note, systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .transition(.opacity)
+                } else if model.canPractice {
+                    BarButton(title: nil, symbol: "chevron.left.forwardslash.chevron.right",
+                              help: "Practice: turns this into a coding exercise, made in the background (sends the passage to Google)", action: onPractice)
                 }
                 if model.canSkim {
                     BarButton(title: nil, symbol: "sparkles",
