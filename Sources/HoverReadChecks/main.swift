@@ -551,16 +551,50 @@ let conceptNote = ObsidianNote.renderConcept(graph!.concepts[0], lessons: [note]
 check("obsidian: concept note links lessons and concepts",
       conceptNote.contains("[[HoverRead/Flexbox guide|Flexbox guide]]") && conceptNote.contains("contrasts with [[Concepts/CSS Grid|CSS Grid]]"), true)
 
-// Daily highlights.
-var saved = Lesson(key: "s", title: "Saved", appName: "Notes", text: "A short passage I saved by hand.", createdAt: day(0))
+// Daily recall: sentences from your reading with a word to remember.
+var saved = Lesson(key: "s", title: "Saved", appName: "Notes",
+                   text: "A hash table stores values by key. Lookups in a hash table take constant time on average.", createdAt: day(0))
 saved.savedByHand = true
-let today = DailyHighlights.pick(from: [note, saved], on: day(100))
-check("highlights: same all day", today, DailyHighlights.pick(from: [note, saved], on: day(100).addingTimeInterval(3600)))
-check("highlights: one per lesson first", Set(today.prefix(2).map(\.lessonID)).count, 2)
-var twin = note; twin.id = UUID()
-check("highlights: a sentence shows once", Set(DailyHighlights.pick(from: [note, twin], on: day(100), count: 6).map(\.text)).count,
-      DailyHighlights.pick(from: [note, twin], on: day(100), count: 6).count)
-check("highlights: changes day to day", (101..<108).contains { DailyHighlights.pick(from: [note, saved], on: day(Double($0))) != today }, true)
+var rested = note; rested.schedule.due = day(500); saved.schedule.due = day(500)
+let today = DailyHighlights.pick(from: [rested, saved], on: day(100))
+check("recall: same all day", today, DailyHighlights.pick(from: [rested, saved], on: day(100).addingTimeInterval(3600)))
+check("recall: one per lesson first", Set(today.prefix(2).map(\.lessonID)).count, 2)
+var twin = rested; twin.id = UUID()
+let twins = DailyHighlights.pick(from: [rested, twin], on: day(100), count: 6)
+check("recall: a sentence shows once", Set(twins.map(\.text)).count, twins.count)
+check("recall: changes day to day", (101..<108).contains { DailyHighlights.pick(from: [rested, saved], on: day(Double($0))) != today }, true)
+let asked = DailyHighlights.pick(from: [rested, saved], on: day(100), count: 50)
+check("recall: every one hides its answer", asked.count >= 3 && asked.allSatisfy {
+    $0.question.contains(ReviewQuestion.blank) && $0.text.localizedCaseInsensitiveContains($0.answer) && !ReviewQueue.gives(away: [$0.answer], title: $0.question)
+}, true)
+check("recall: lessons due for review are left out", DailyHighlights.pick(from: [note, saved], on: day(100), count: 50).allSatisfy { $0.lessonID == saved.id }, true)
+check("recall: all mentions blanked, whole words only", DailyHighlights.blank("row", in: "A row is a Row, not a narrow arrow."), "A ____ is a ____, not a narrow arrow.")
+check("recall: no blank when part would still show", DailyHighlights.blank("flex", in: "Set flex with flex-direction."), nil as String?)
+check("recall: no blank when the term isn't there", DailyHighlights.blank("grid", in: "Flexbox is one-dimensional."), nil as String?)
+
+// Review order: cards of different lessons mixed.
+let deckKinds: [QuestionKind] = [.cloze, .cloze, .cloze, .choice, .choice, .choice, .explain]
+func mixedQueue(_ lessons: Int, seed: UInt64) -> [ReviewQueue.Card] {
+    var rng = Stable.Random(seed: seed)
+    return ReviewQueue.mixed(Array(repeating: deckKinds, count: lessons), using: &rng)
+}
+func neighbours(_ q: [ReviewQueue.Card], _ same: (ReviewQueue.Card, ReviewQueue.Card) -> Bool) -> Int { zip(q, q.dropFirst()).filter { same($0, $1) }.count }
+check("mix: every card once", (1...8).allSatisfy { n in
+    let q = mixedQueue(n, seed: 7)
+    return q.count == n * 7 && Set(q.map { $0.lesson * 100 + $0.question }).count == q.count
+}, true)
+check("mix: never the same lesson twice in a row", (2...8).allSatisfy { n in (0..<20).allSatisfy { neighbours(mixedQueue(n, seed: $0)) { $0.lesson == $1.lesson } == 0 } }, true)
+check("mix: own-words card closes each lesson", (1...8).allSatisfy { n in
+    let q = mixedQueue(n, seed: 3)
+    return (0..<n).allSatisfy { l in q.last { $0.lesson == l }?.question == 6 }
+}, true)
+check("mix: kinds alternate in a single lesson", neighbours(mixedQueue(1, seed: 1)) { deckKinds[$0.question] == deckKinds[$1.question] }, 0)
+check("mix: first lessons finish early in a long session", Set(mixedQueue(9, seed: 5).prefix(21).map(\.lesson)), [0, 1, 2])
+check("mix: four lessons make two pairs", Set(mixedQueue(4, seed: 5).prefix(14).map(\.lesson)), [0, 1])
+var uneven = Stable.Random(seed: 2)
+check("mix: uneven lessons and empty input", [ReviewQueue.mixed([[.cloze, .choice, .cloze], [.cloze], []], using: &uneven).count, ReviewQueue.mixed([], using: &uneven).count], [4, 0])
+check("title: hidden only when it holds the answer", [ReviewQueue.gives(away: ["Flexbox"], title: "Basic concepts of flexbox"),
+      ReviewQueue.gives(away: ["flex"], title: "Basic concepts of flexbox"), ReviewQueue.gives(away: [""], title: "Flexbox")], [true, false, false])
 
 // Pages read from a link: DOM JSON → the same tree the Accessibility API gives.
 let domJSON = #"""
@@ -850,6 +884,106 @@ do {
     check("pdf: chapter line over title", PDFChapters.dropLeadingTitle("CHAPTER 3\nThe Title\nIt begins.", title: "The Title"), "It begins.")
     check("pdf: unrelated first line kept", PDFChapters.dropLeadingTitle("We begin here.\nMore.", title: "Results"), "We begin here.\nMore.")
     check("pdf: partial match kept", PDFChapters.dropLeadingTitle("The\nrest of it", title: "The Long Title Here"), "The\nrest of it")
+}
+
+// Practice: specs on paper.
+var pySpec = PracticeSpec(
+    language: .python, concept: "pandas · groupby", aliases: ["group by"], area: "pandas", definition: "d", function: "totals", title: "Sales per region",
+    task: "Add up the amounts for every region.", setup: "SCALE = 1", starter: "def totals(rows):\n    return {}\n",
+    reference: "def totals(rows):\n    out = {}\n    for k, v in rows:\n        out[k] = out.get(k, 0) + v\n    return out\n",
+    tests: [.init(name: "two regions", call: "totals([('n', 1), ('s', 2), ('n', 3)])", expected: "{'n': 4, 's': 2}", hidden: false),
+            .init(name: "one region", call: "totals([('n', 1.1), ('n', 2.2)])", expected: "{'n': 3.3}", hidden: false),
+            .init(name: "nothing", call: "totals([])", expected: "{}", hidden: false),
+            .init(name: "negative", call: "totals([('n', -1), ('n', 1)])", expected: "{'n': 0}", hidden: true),
+            .init(name: "bad input", call: "raises(lambda: totals(3))", expected: "'TypeError'", hidden: true)],
+    randomCase: "def random_case(rng):\n    return ([(rng.choice('abc'), rng.randint(0, 9)) for _ in range(20)],)",
+    hints: ["a", "b", "c"], blanks: ["out.get(k, 0)"], bugs: [.init(find: "out.get(k, 0) + v", replace: "v", mistake: "Keeps only the last amount.")],
+    explanation: "e", elaboration: .init(question: "q", keyPoints: ["k"]), difficulty: 1)
+check("spec: fine on paper", pySpec.problems, [])
+check("spec: blank and bug applied", [pySpec.blanked(0)?.contains("out[k] = ____ + v"), pySpec.withBug(0)?.contains("out[k] = v\n")], [true, true])
+var leaky = pySpec; leaky.title = "Group by region"; leaky.function = "groupby_region"
+check("spec: the tool's name is a leak, the library's isn't", leaky.leaks, [.init(place: "the title", word: "group by"), .init(place: "the function name", word: "groupby")])
+var importing = pySpec; importing.starter = "from itertools import groupby\n" + pySpec.starter
+check("spec: an import in the starter is a leak", importing.leaks, [.init(place: "the starter code", word: "groupby")])
+var ordinary = pySpec; ordinary.aliases = ["queue", "wait group", "total"]; ordinary.reference = "total = 0\nsync.WaitGroup()"
+ordinary.title = "A total for every queue and wait group"
+check("spec: an alias is a leak only when the solution uses it", ordinary.leaks, [.init(place: "the title", word: "wait group")])
+var ambiguous = pySpec; ambiguous.blanks = ["out"]
+check("spec: a blank that appears twice is no blank", ambiguous.problems.count, 1)
+check("spec: not codeable", { () -> String? in if case .notCodeable(let why)? = PracticeWriter.parse(json: Data(#"{"codeable":false,"reason":"History."}"#.utf8)) { return why }; return nil }(), "History.")
+let specJSON = { let e = JSONEncoder(); e.keyEncodingStrategy = .convertToSnakeCase; return try! e.encode(pySpec) }()
+check("spec: reads the model's JSON", { () -> Bool in if case .spec(let s)? = PracticeWriter.parse(json: specJSON) { return s == pySpec }; return false }(), true)
+
+var goSpec = pySpec
+goSpec.language = .go; goSpec.function = "Totals"; goSpec.setup = "type Sale struct { Region string; Amount float64 }"
+goSpec.starter = "func Totals(rows []Sale) map[string]float64 {\n\treturn nil\n}"
+goSpec.reference = "func Totals(rows []Sale) map[string]float64 {\n\tout := map[string]float64{}\n\tfor _, r := range rows {\n\t\tout[r.Region] += r.Amount\n\t}\n\treturn out\n}"
+goSpec.tests = [.init(name: "two \"regions\"", call: "Totals([]Sale{{\"n\", 1}, {\"s\", 2}, {\"n\", 3}})", expected: "map[string]float64{\"n\": 4, \"s\": 2}", hidden: false),
+                .init(name: "decimals", call: "Totals([]Sale{{\"n\", 1.1}, {\"n\", 2.2}})[\"n\"]", expected: "3.3", hidden: false),
+                .init(name: "nothing", call: "Totals(nil)", expected: "map[string]float64{}", hidden: false),
+                .init(name: "count", call: "len(Totals([]Sale{{\"n\", 1}}))", expected: "1", hidden: true),
+                .init(name: "text", call: "strings.ToUpper(fmt.Sprint(Totals([]Sale{{\"n\", 1}})))", expected: "\"MAP[N:1]\"", hidden: true)]
+goSpec.randomCase = "func randomCase(r *rand.Rand) []Sale {\n\tvar s []Sale\n\tfor i := 0; i < 20; i++ {\n\t\ts = append(s, Sale{string(rune('a' + r.Intn(3))), r.Float64()})\n\t}\n\treturn s\n}"
+goSpec.bugs = [.init(find: "+= r.Amount", replace: "= r.Amount", mistake: "Keeps only the last amount.")]
+goSpec.blanks = ["out[r.Region] += r.Amount"]
+
+// Practice: running answers. Needs `HoverRead --practice-setup` and Go; skipped without them.
+struct RunnerFixture { var runner: PracticeRunner; var spec: PracticeSpec; var answers: [String: String] }
+let goBody = { (s: String) in "func Totals(rows []Sale) map[string]float64 {\n\(s)\n\treturn nil\n}" }
+for f in [RunnerFixture(runner: PythonRunner(), spec: pySpec, answers: [
+    "build": "def totals(rows):\n    return {\n", "line": "def totals(rows):\n    x = 1\n    return rows[99]\n", "loop": "def totals(rows):\n    while True: pass\n",
+    "noise": "def totals(rows):\n    print('x' * 100_000)\n    return {}\n", "memory": "def totals(rows):\n    return [bytearray(50_000_000) for _ in range(60)]\n",
+    "exit": "import os\ndef totals(rows):\n    os._exit(0)\n",
+    "network": "import socket\ndef totals(rows):\n    socket.create_connection(('1.1.1.1', 443), 2)\n",
+    "files": "import os\ndef totals(rows):\n    return os.listdir('\(NSHomeDirectory())')\n",
+    "write": "def totals(rows):\n    open('\(NSTemporaryDirectory())hoverread-probe', 'w')\n",
+    "program": "import subprocess\ndef totals(rows):\n    subprocess.run(['/bin/ls'])\n"]),
+          RunnerFixture(runner: GoRunner(), spec: goSpec, answers: [
+    "build": goBody("\tx := 1"), "line": goBody("\n\t_ = rows[99]"), "loop": goBody("\tfor {\n\t}"),
+    "noise": goBody("\tfmt.Println(strings.Repeat(\"x\", 100_000))"), "memory": goBody("\tvar all [][]byte\n\tfor i := 0; i < 60; i++ {\n\t\tb := make([]byte, 50_000_000)\n\t\tfor j := range b {\n\t\t\tb[j] = 1\n\t\t}\n\t\tall = append(all, b)\n\t}\n\tfmt.Println(len(all))"),
+    "exit": goBody("\tos.Exit(0)"),
+    "network": "import \"net\"\n" + goBody("\tif _, err := net.Dial(\"tcp\", \"1.1.1.1:443\"); err != nil {\n\t\tpanic(err)\n\t}"),
+    "files": goBody("\tif _, err := os.ReadDir(\"\(NSHomeDirectory())\"); err != nil {\n\t\tpanic(err)\n\t}"),
+    "write": goBody("\tif err := os.WriteFile(\"\(NSTemporaryDirectory())hoverread-probe\", nil, 0o600); err != nil {\n\t\tpanic(err)\n\t}"),
+    "program": goBody("\tif _, err := os.StartProcess(\"/bin/ls\", nil, &os.ProcAttr{}); err != nil {\n\t\tpanic(err)\n\t}")])] {
+    let name = f.runner.language.name
+    if let missing = f.runner.missing { print("skipped \(name) runner checks: \(missing)"); continue }
+    let run = { (answer: String) in try! f.runner.run(f.spec, answer: answer, seeds: [1, 2]) }
+    let good = run(f.spec.reference)
+    check("\(name): right answer passes", good.passed, true)
+    if !good.passed { print(good) }
+    check("\(name): all tests and random cases ran", good.tests.count, 7)
+    let empty = run(f.spec.starter)
+    check("\(name): starter runs and fails", [empty.ran, empty.passed], [true, false])
+    let spoiled = run(f.spec.withBug(0)!)
+    check("\(name): bug caught, by tests and random data", [spoiled.tests.first?.passed, spoiled.tests.last?.passed], [false, false])
+    check("\(name): verifier accepts the spec", (try? SpecVerifier.check(f.spec, with: f.runner)).map { [$0.problems.joined(), "\($0.goodBugs)"] }, ["", "[0]"])
+    var wrong = f.spec; wrong.tests[0].expected = f.runner.language == .go ? "map[string]float64{\"n\": 5}" : "{'n': 5}"
+    check("\(name): verifier catches a wrong expected value", (try? SpecVerifier.check(wrong, with: f.runner))?.problems.first?.contains("but expected is") == true, true)
+    let build = run(f.answers["build"]!)
+    check("\(name): build error has its line", [build.buildErrors.first?.part, build.buildErrors.first?.line.map(String.init)], ["answer", "2"])
+    let line = run(f.answers["line"]!).tests.first
+    check("\(name): runtime error has its line", [line?.error != nil, line?.line == 3], [true, true])
+    check("\(name): endless loop stopped", run(f.answers["loop"]!).stop, .timeout)
+    check("\(name): output cut", run(f.answers["noise"]!).stdout.count < 21_000, true)
+    check("\(name): too much memory stopped", run(f.answers["memory"]!).stop, .memory)
+    check("\(name): early exit isn't a pass", [run(f.answers["exit"]!).stop == .crashed, run(f.answers["exit"]!).passed], [true, false])
+    for what in ["network", "files", "write", "program"] {
+        let r = run(f.answers[what]!)
+        let blocked = r.tests.first?.error?.lowercased().contains("not permitted") == true
+        check("\(name): \(what) blocked", blocked, true)
+        if !blocked { print(r) }
+    }
+}
+
+if GoRunner().missing == nil {
+    var typed = goSpec; typed.blanks = ["t.add(r)"] // the answer and the reference both declare a type with the same name
+    typed.reference = "type table struct{ m map[string]float64 }\n\nfunc (t table) add(r Sale) { t.m[r.Region] += r.Amount }\n\n"
+        + "func Totals(rows []Sale) map[string]float64 {\n\tt := table{m: map[string]float64{}} // a table\n\tfor _, r := range rows {\n\t\tt.add(r)\n\t}\n\t_ = \"table\"\n\treturn t.m\n}"
+    check("Go: a reference may declare types", (try? SpecVerifier.check(typed, with: GoRunner()))?.problems, [])
+    var unquoted = goSpec; unquoted.tests[4].expected = "MAP[N:1]: yes"
+    let said = (try? SpecVerifier.check(unquoted, with: GoRunner()))?.problems ?? []
+    check("Go: a test that doesn't compile is named", [said.count, said.filter { $0.hasPrefix("Test “text”") }.count], [1, 1])
 }
 
 print("\(passes) passed, \(failures) failed")

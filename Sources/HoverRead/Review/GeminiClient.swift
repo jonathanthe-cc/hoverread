@@ -105,11 +105,12 @@ enum GeminiClient {
     }
 
     /// Retries twice when Gemini is busy (429/503), waiting 2 s and then 6 s.
-    static func generate(_ body: Data) async throws -> Data {
+    /// `model` and `timeout` are for longer jobs on a stronger model (practice exercises).
+    static func generate(_ body: Data, model: String = GeminiClient.model, timeout: TimeInterval = 60) async throws -> Data {
         var attempt = 0
         while true {
             do {
-                return try await generateOnce(body)
+                return try await generateOnce(body, model: model, timeout: timeout)
             } catch GeminiError.http(let code, _) where (code == 429 || code == 503) && attempt < 2 {
                 attempt += 1
                 try await Task.sleep(for: .seconds(attempt == 1 ? 2 : 6))
@@ -117,11 +118,11 @@ enum GeminiClient {
         }
     }
 
-    private static func generateOnce(_ body: Data) async throws -> Data {
+    private static func generateOnce(_ body: Data, model: String, timeout: TimeInterval) async throws -> Data {
         guard let key = apiKey() else { throw GeminiError.noKey }
         var request = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent")!)
         request.httpMethod = "POST"
-        request.timeoutInterval = 60
+        request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
         request.httpBody = body
@@ -132,5 +133,18 @@ enum GeminiClient {
             throw GeminiError.http(http.statusCode, message ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode))
         }
         return data
+    }
+
+    /// The models this key can use for `generateContent`, by ID.
+    static func models() async throws -> [String] {
+        guard let key = apiKey() else { throw GeminiError.noKey }
+        var request = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200")!)
+        request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw GeminiError.unreadable }
+        guard http.statusCode == 200 else { throw GeminiError.http(http.statusCode, HTTPURLResponse.localizedString(forStatusCode: http.statusCode)) }
+        let all = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["models"] as? [[String: Any]] ?? []
+        return all.filter { ($0["supportedGenerationMethods"] as? [String])?.contains("generateContent") == true }
+            .compactMap { ($0["name"] as? String)?.replacingOccurrences(of: "models/", with: "") }
     }
 }

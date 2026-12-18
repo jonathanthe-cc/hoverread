@@ -113,31 +113,50 @@ final class ReviewState: ObservableObject {
     }
 }
 
-/// One sitting: the lessons in the queue, the card you're on, and what you answered.
+/// One sitting: the cards of the lessons in it, mixed, the card you're on, and what you answered.
 @MainActor
 final class Session: ObservableObject, Identifiable {
+    struct LessonResult: Identifiable {
+        let lesson: Lesson
+        let score: Double
+        let due: Date
+        var id: UUID { lesson.id }
+    }
+
     let id = UUID()
     let lessons: [Lesson]
+    let queue: [ReviewQueue.Card]
     private let center: ReviewCenter
 
-    @Published var lessonIndex = 0
-    @Published var cardIndex = 0
+    @Published var index = 0
     @Published var flipped = false
+    /// One per answered card, in queue order.
     @Published var scores: [Double] = []
-    /// Set when the lesson's last card is done: when the next review is.
-    @Published var finished: Date?
+    /// Lessons whose cards are all answered: scored and scheduled.
+    @Published var results: [LessonResult] = []
+    @Published var finished = false
 
     init(lessons: [Lesson], center: ReviewCenter) {
         self.lessons = lessons
         self.center = center
+        var rng = SystemRandomNumberGenerator()
+        queue = ReviewQueue.mixed(lessons.map { $0.questions.map(\.kind) }, using: &rng)
     }
 
-    var lesson: Lesson { lessons[lessonIndex] }
-    var card: ReviewQuestion { lesson.questions[cardIndex] }
-    var lessonScore: Double { scores.isEmpty ? 0 : scores.reduce(0, +) / Double(scores.count) }
-    var hasNextLesson: Bool { lessonIndex + 1 < lessons.count }
+    var lesson: Lesson { lessons[queue[index].lesson] }
+    var card: ReviewQuestion { lesson.questions[queue[index].question] }
+    var isLastCard: Bool { index + 1 == queue.count }
+    var score: Double { Self.mean(scores) }
+
+    /// The page the card is from, unless its name would give the answer away before you've tried.
+    var visibleTitle: String? {
+        !flipped && ReviewQueue.gives(away: [card.answer] + card.accepted, title: lesson.displayTitle) ? nil : lesson.displayTitle
+    }
+
+    private static func mean(_ s: [Double]) -> Double { s.isEmpty ? 0 : s.reduce(0, +) / Double(s.count) }
 
     func answered(score: Double) {
+        guard !flipped, scores.count == index else { return }
         scores.append(score)
         withAnimation(.spring(response: 0.6, dampingFraction: 0.82)) { flipped = true }
     }
@@ -149,24 +168,23 @@ final class Session: ObservableObject, Identifiable {
     }
 
     func next() {
-        if cardIndex + 1 < lesson.questions.count {
-            flipped = false
-            withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) { cardIndex += 1 }
+        guard flipped, !finished else { return }
+        finishLesson()
+        if isLastCard {
+            withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) { finished = true }
         } else {
-            let due = center.record(lesson.id, score: lessonScore)
-            withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) { finished = due ?? Date() }
+            flipped = false
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) { index += 1 }
         }
     }
 
-    func nextLesson() {
-        guard hasNextLesson else { return }
-        withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) {
-            lessonIndex += 1
-            cardIndex = 0
-            flipped = false
-            scores = []
-            finished = nil
-        }
+    /// Scores and schedules the current card's lesson once none of its cards are left.
+    private func finishLesson() {
+        let current = queue[index].lesson
+        guard !queue[(index + 1)...].contains(where: { $0.lesson == current }) else { return }
+        let score = Self.mean(zip(queue, scores).filter { $0.0.lesson == current }.map(\.1))
+        let due = center.record(lessons[current].id, score: score)
+        results.append(LessonResult(lesson: lessons[current], score: score, due: due ?? Date()))
     }
 }
 
@@ -261,41 +279,84 @@ private struct HomeView: View {
     }
 }
 
-/// A few passages from what you read, different each day: quick re-reading between reviews.
+/// A few sentences from what you read, different each day, each with a word to recall before you see it.
 private struct HighlightsStrip: View {
     let passages: [DailyHighlights.Passage]
     let lessons: [Lesson]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("From your reading today").font(.system(size: 15, weight: .semibold, design: .rounded))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Do you remember?").font(.system(size: 15, weight: .semibold, design: .rounded))
+                Text("From your reading. Think of the missing word, then click to check.").font(.system(size: 12)).foregroundStyle(.secondary)
+            }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 12) {
-                    ForEach(Array(passages.enumerated()), id: \.offset) { _, p in
-                        let lesson = lessons.first { $0.id == p.lessonID }
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("“\(p.text)”")
-                                .font(.system(size: 13.5, design: .serif)).lineSpacing(3)
-                                .lineLimit(6)
-                                .frame(maxWidth: .infinity, alignment: .topLeading)
-                            Spacer(minLength: 0)
-                            HStack {
-                                Text(p.title).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-                                Spacer()
-                                if let link = lesson?.link(to: p.text) ?? lesson?.url.flatMap(URL.init(string:)) {
-                                    Button { NSWorkspace.shared.open(link) } label: { Image(systemName: "arrow.up.right.square") }
-                                        .buttonStyle(.plain).foregroundStyle(.secondary).help("Open the page here")
-                                }
-                            }
-                        }
-                        .padding(14)
-                        .frame(width: 230, height: 150, alignment: .topLeading)
-                        .cardBackground(radius: 18)
+                    ForEach(passages, id: \.text) { p in
+                        RecallCard(passage: p, lesson: lessons.first { $0.id == p.lessonID })
                     }
                 }
                 .padding(.vertical, 4)
             }
         }
+    }
+}
+
+private struct RecallCard: View {
+    let passage: DailyHighlights.Passage
+    let lesson: Lesson?
+    @State var revealed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(content)
+                .font(.system(size: 13.5, design: .serif)).lineSpacing(3)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            HStack {
+                // The page's name can be the answer.
+                Text(revealed || !ReviewQueue.gives(away: [passage.answer], title: passage.title) ? passage.title : "From your reading")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                Spacer()
+                if !revealed {
+                    Text("Show").font(.system(size: 11, weight: .semibold)).foregroundStyle(ReviewStyle.tint(.cloze))
+                } else if let link = lesson?.link(to: passage.quote) {
+                    Button { NSWorkspace.shared.open(link) } label: { Image(systemName: "arrow.up.right.square") }
+                        .buttonStyle(.plain).foregroundStyle(.secondary).help("Open the page here")
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 270, height: 170, alignment: .topLeading)
+        .cardBackground(radius: 18)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: reveal)
+        .accessibilityAction(named: "Show the missing word", reveal)
+    }
+
+    private func reveal() { withAnimation(.easeOut(duration: 0.2)) { revealed = true } }
+
+    /// The blanked sentence, or the whole one with the recalled word marked.
+    private var content: AttributedString {
+        let tint = ReviewStyle.tint(.cloze)
+        guard revealed else {
+            var out = AttributedString()
+            for (i, part) in passage.question.components(separatedBy: ReviewQuestion.blank).enumerated() {
+                if i > 0 {
+                    var pill = AttributedString(String(repeating: "\u{2007}", count: 6))
+                    pill.backgroundColor = tint.opacity(0.18)
+                    out += pill
+                }
+                out += AttributedString(part)
+            }
+            return out
+        }
+        var out = AttributedString(passage.text)
+        if let r = out.range(of: passage.answer, options: .caseInsensitive) {
+            out[r].font = .system(size: 13.5, weight: .bold, design: .serif)
+            out[r].foregroundColor = tint
+        }
+        return out
     }
 }
 
@@ -428,7 +489,13 @@ private struct LessonTile: View {
                 .font(.system(size: 14, weight: .semibold, design: .rounded))
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, minHeight: 38, alignment: .topLeading)
-            if let summary = lesson.summary {
+            if lesson.summary != nil, lesson.isDue(at: Date()) {
+                // Reading the summary first would make the review a test of the last ten seconds.
+                Label("Summary hidden until you've reviewed it", systemImage: "eye.slash")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
+            } else if let summary = lesson.summary {
                 Text(summary)
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
@@ -497,8 +564,9 @@ private struct SessionView: View {
                 .keyboardShortcut(.cancelAction)
                 .help("Back to lessons (Esc)")
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(session.lesson.displayTitle).font(.system(size: 13, weight: .semibold, design: .rounded)).lineLimit(1)
-                    Text(session.lessons.count > 1 ? "Lesson \(session.lessonIndex + 1) of \(session.lessons.count)" : session.lesson.host ?? session.lesson.appName)
+                    Text(session.finished ? "Review" : session.visibleTitle ?? "From your reading")
+                        .font(.system(size: 13, weight: .semibold, design: .rounded)).lineLimit(1)
+                    Text(progress)
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -506,20 +574,19 @@ private struct SessionView: View {
             .padding(.horizontal, 28)
             .padding(.top, 34)
 
-            ProgressDots(count: session.lesson.questions.count, current: session.finished == nil ? session.cardIndex : session.lesson.questions.count,
-                         scores: session.scores)
+            ProgressDots(count: session.queue.count, current: session.finished ? session.queue.count : session.index, scores: session.scores)
                 .padding(.horizontal, 28)
                 .padding(.top, 14)
 
             Spacer(minLength: 16)
             ZStack {
-                if let due = session.finished {
-                    SummaryCard(session: session, due: due, onDone: onExit)
+                if session.finished {
+                    SummaryCard(session: session, onDone: onExit)
                         .transition(.scale(scale: 0.9).combined(with: .opacity))
                 } else {
-                    Deck(remaining: session.lesson.questions.count - session.cardIndex - 1) {
-                        CardView(session: session, center: center, question: session.card)
-                            .id(session.card.id)
+                    Deck(remaining: session.queue.count - session.index - 1) {
+                        CardView(session: session, center: center, lesson: session.lesson, question: session.card)
+                            .id(session.index)
                             .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity),
                                                     removal: .move(edge: .leading).combined(with: .opacity)))
                     }
@@ -529,15 +596,28 @@ private struct SessionView: View {
             Spacer(minLength: 28)
         }
     }
+
+    private var progress: String {
+        let lessons = session.lessons.count == 1 ? "" : " · \(session.lessons.count) lessons"
+        return session.finished ? "\(session.queue.count) cards\(lessons)" : "Card \(session.index + 1) of \(session.queue.count)\(lessons)"
+    }
 }
 
-/// One segment per card, coloured by how it went.
+/// One segment per card, coloured by how it went. A plain bar when there are too many to tell apart.
 private struct ProgressDots: View {
     let count: Int
     let current: Int
     let scores: [Double]
     var body: some View {
-        HStack(spacing: 5) {
+        if count > 60 {
+            ProgressView(value: Double(min(current, count)), total: Double(count)).tint(ReviewStyle.tint(.cloze))
+        } else {
+            segments
+        }
+    }
+
+    private var segments: some View {
+        HStack(spacing: count > 25 ? 2 : 5) {
             ForEach(0..<count, id: \.self) { i in
                 Capsule()
                     .fill(i < scores.count ? AnyShapeStyle(ReviewStyle.color(for: scores[i]))
@@ -595,6 +675,7 @@ private struct Flip<Front: View, Back: View>: View, Animatable {
 private struct CardView: View {
     @ObservedObject var session: Session
     @ObservedObject var center: ReviewCenter
+    let lesson: Lesson
     let question: ReviewQuestion
 
     @State private var typed = ""
@@ -613,9 +694,10 @@ private struct CardView: View {
         var grade: ReviewCenter.Grade?
     }
 
-    init(session: Session, center: ReviewCenter, question: ReviewQuestion, preset: Preset? = nil) {
+    init(session: Session, center: ReviewCenter, lesson: Lesson, question: ReviewQuestion, preset: Preset? = nil) {
         self.session = session
         self.center = center
+        self.lesson = lesson
         self.question = question
         if let preset {
             _typed = State(initialValue: preset.typed)
@@ -726,7 +808,7 @@ private struct CardView: View {
                 if question.kind == .explain { explainBack } else { factBack }
                 HStack {
                     Spacer()
-                    PillButton(title: isLastCard ? "Finish  ↩" : "Next  ↩", prominent: true, action: { session.next() })
+                    PillButton(title: session.isLastCard ? "Finish  ↩" : "Next  ↩", prominent: true, action: { session.next() })
                         .keyboardShortcut(.defaultAction)
                 }
             }
@@ -752,7 +834,7 @@ private struct CardView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(ReviewStyle.tint(question.kind).opacity(0.08)))
             }
-            if let quote = question.quote, let link = session.lesson.link(to: quote) {
+            if let quote = question.quote, let link = lesson.link(to: quote) {
                 Button { NSWorkspace.shared.open(link) } label: {
                     Label("Open the page at this sentence", systemImage: "arrow.up.right.square")
                         .font(.system(size: 12, weight: .medium))
@@ -805,7 +887,6 @@ private struct CardView: View {
 
     // MARK: Actions
 
-    private var isLastCard: Bool { session.cardIndex + 1 == session.lesson.questions.count }
     private var typedNothing: Bool {
         switch question.kind {
         case .choice: return chosen == nil
@@ -966,12 +1047,11 @@ private struct ResultBadge: View {
 
 private struct SummaryCard: View {
     @ObservedObject var session: Session
-    let due: Date
     let onDone: () -> Void
     @State private var shown = 0.0
 
     var body: some View {
-        let score = session.lessonScore
+        let score = session.score
         VStack(spacing: 18) {
             ZStack {
                 Circle().stroke(Color.primary.opacity(0.08), lineWidth: 12)
@@ -986,24 +1066,39 @@ private struct SummaryCard: View {
             .frame(width: 150, height: 150)
             .onAppear { withAnimation(.spring(response: 1.0, dampingFraction: 0.9).delay(0.15)) { shown = max(score, 0.02) } }
 
-            Text(score >= 0.8 ? "Nicely remembered" : score >= 0.5 ? "Getting there" : "This one needs another pass")
+            Text(score >= 0.8 ? "Nicely remembered" : score >= 0.5 ? "Getting there" : session.lessons.count > 1 ? "These need another pass" : "This one needs another pass")
                 .font(.system(size: 22, weight: .semibold, design: .rounded))
-            Text(score >= 0.5 ? "Next review \(due.formatted(.relative(presentation: .named))), \(due.formatted(date: .abbreviated, time: .omitted))."
-                 : "It comes back tomorrow, while it's still fresh.")
-                .font(.system(size: 13.5)).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            HStack(spacing: 10) {
-                if session.hasNextLesson {
-                    PillButton(title: "Done", prominent: false, action: onDone)
-                    PillButton(title: "Next lesson  ↩", prominent: true) { session.nextLesson() }.keyboardShortcut(.defaultAction)
-                } else {
-                    PillButton(title: "Done  ↩", prominent: true, action: onDone).keyboardShortcut(.defaultAction)
-                }
+            if session.results.count == 1, let only = session.results.first {
+                Text("Next review \(only.due.formatted(.relative(presentation: .named))), \(only.due.formatted(date: .abbreviated, time: .omitted)).")
+                    .font(.system(size: 13.5)).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            } else if session.results.count > 5 {
+                ScrollView { lessonRows }.frame(height: 180)
+            } else {
+                lessonRows
             }
+            PillButton(title: "Done  ↩", prominent: true, action: onDone).keyboardShortcut(.defaultAction)
             .padding(.top, 6)
         }
         .padding(36)
         .frame(maxWidth: 560, minHeight: 380)
         .cardBackground(radius: 28, lifted: true)
+    }
+
+    /// How each lesson went, weakest first, and when it comes back.
+    private var lessonRows: some View {
+        VStack(spacing: 8) {
+            ForEach(session.results.sorted { $0.score < $1.score }) { r in
+                HStack(spacing: 10) {
+                    Text("\(Int((r.score * 100).rounded()))%")
+                        .font(.system(size: 12.5, weight: .semibold, design: .rounded)).monospacedDigit()
+                        .foregroundStyle(ReviewStyle.color(for: r.score))
+                        .frame(width: 42, alignment: .trailing)
+                    Text(r.lesson.displayTitle).font(.system(size: 13)).lineLimit(1)
+                    Spacer(minLength: 12)
+                    Text("Back \(r.due.formatted(.relative(presentation: .named)))").font(.system(size: 12)).foregroundStyle(.secondary).fixedSize()
+                }
+            }
+        }
     }
 }
 
@@ -1067,14 +1162,18 @@ enum ReviewSnapshots {
         center.insertForTesting(Lesson(key: "c", title: "Notes on the Phonon TTS runtime", appName: "TextEdit", text: text,
                                        createdAt: Date(), questions: lesson.questions))
         lesson = center.lessons[0]
-        let session = Session(lessons: [lesson], center: center)
+        var second = other
+        second.questions = QuestionGenerator.make(title: second.title, text: text)
+        let single = Session(lessons: [lesson], center: center)
+        let mixed = Session(lessons: [lesson, second], center: center)
         let size = CGSize(width: 640, height: 720)
 
         for dark in [false, true] {
             let suffix = dark ? "-dark" : ""
             snap(ReviewRoot(center: center, state: ReviewState(center: center)), size: CGSize(width: 640, height: 1100), dark: dark,
                  to: dir.appendingPathComponent("home\(suffix).png"))
-            for (i, q) in lesson.questions.enumerated() {
+            for (i, card) in single.queue.enumerated() {
+                let q = lesson.questions[card.question]
                 let name = "\(i)-\(q.kind.rawValue)"
                 let preset: CardView.Preset
                 switch q.kind {
@@ -1084,19 +1183,29 @@ enum ReviewSnapshots {
                                               grade: .init(score: 0.6, feedback: "Good start: you named the one-dimensional idea. Add how flex-direction sets the main axis.",
                                                            missed: Array(q.keyPoints.suffix(2)), byGemini: true))
                 }
-                session.cardIndex = i
-                session.scores = Array(repeating: 1, count: i)
-                session.flipped = false
-                snap(sessionPage(session, center, q, preset), size: size, dark: dark, to: dir.appendingPathComponent("card\(name)\(suffix).png"))
-                session.flipped = true
-                session.scores.append(q.kind == .explain ? 0.6 : 0)
-                snap(sessionPage(session, center, q, preset), size: size, dark: dark, to: dir.appendingPathComponent("card\(name)-back\(suffix).png"))
+                single.index = i
+                single.scores = Array(repeating: 1, count: i)
+                single.flipped = false
+                snap(sessionPage(single, center, q, preset), size: size, dark: dark, to: dir.appendingPathComponent("card\(name)\(suffix).png"))
+                single.flipped = true
+                single.scores.append(q.kind == .explain ? 0.6 : 0)
+                snap(sessionPage(single, center, q, preset), size: size, dark: dark, to: dir.appendingPathComponent("card\(name)-back\(suffix).png"))
             }
-            session.finished = Date().addingTimeInterval(3 * 86_400)
-            session.scores = [1, 1, 0, 1, 1, 0, 0.6]
-            snap(SessionView(session: session, center: center, onExit: {}).background(Backdrop()), size: size, dark: dark,
+            mixed.finished = false
+            mixed.index = 4
+            mixed.scores = [1, 0, 1, 1]
+            snap(SessionView(session: mixed, center: center, onExit: {}).background(Backdrop()), size: size, dark: dark,
+                 to: dir.appendingPathComponent("mixed\(suffix).png"))
+            mixed.finished = true
+            mixed.scores = mixed.queue.indices.map { $0 % 3 == 1 ? 0 : 1 }
+            mixed.results = [.init(lesson: lesson, score: 0.86, due: Date().addingTimeInterval(8 * 86_400)),
+                             .init(lesson: second, score: 0.43, due: Date().addingTimeInterval(86_400))]
+            snap(SessionView(session: mixed, center: center, onExit: {}).background(Backdrop()), size: size, dark: dark,
                  to: dir.appendingPathComponent("summary\(suffix).png"))
-            session.finished = nil
+            if let p = center.highlights.first {
+                snap(RecallCard(passage: p, lesson: lesson, revealed: true).padding(20).background(Backdrop()), size: CGSize(width: 320, height: 220), dark: dark,
+                     to: dir.appendingPathComponent("recall-shown\(suffix).png"))
+            }
             snap(ToastView(count: 2, titles: ["Basic concepts of flexbox", "How HTTP caching works"], onReview: {}, onLater: { _ in }, onClose: {})
                     .background(Color(nsColor: dark ? .black : .lightGray)), size: CGSize(width: 420, height: 170), dark: dark,
                  to: dir.appendingPathComponent("toast\(suffix).png"))
@@ -1107,11 +1216,11 @@ enum ReviewSnapshots {
         ZStack {
             Backdrop()
             VStack(spacing: 0) {
-                ProgressDots(count: session.lesson.questions.count, current: session.cardIndex, scores: session.scores)
+                ProgressDots(count: session.queue.count, current: session.index, scores: session.scores)
                     .padding(.horizontal, 28).padding(.top, 40)
                 Spacer(minLength: 16)
-                Deck(remaining: session.lesson.questions.count - session.cardIndex - 1) {
-                    CardView(session: session, center: center, question: q, preset: preset)
+                Deck(remaining: session.queue.count - session.index - 1) {
+                    CardView(session: session, center: center, lesson: session.lesson, question: q, preset: preset)
                 }
                 .padding(.horizontal, 28)
                 Spacer(minLength: 28)

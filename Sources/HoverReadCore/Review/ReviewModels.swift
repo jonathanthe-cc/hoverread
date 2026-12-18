@@ -280,6 +280,8 @@ public enum Stable {
     public struct Random: RandomNumberGenerator {
         var state: UInt64
         public init(seed: UInt64) { state = seed }
+        /// One well-spread value for a seed.
+        static func first(seed: UInt64) -> UInt64 { var r = Random(seed: seed); return r.next() }
         public mutating func next() -> UInt64 {
             state &+= 0x9e37_79b9_7f4a_7c15
             var z = state
